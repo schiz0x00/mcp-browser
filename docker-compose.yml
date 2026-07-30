@@ -1,0 +1,62 @@
+services:
+  obscura:
+    image: h4ckf0r0day/obscura
+    # CDP endpoint — localhost-only, never expose.
+    ports:
+      - "127.0.0.1:9222:9222"
+    restart: unless-stopped
+
+  cloakbrowser:
+    image: cloakhq/cloakbrowser
+    # Stealth browser with anti-detection fingerprinting.
+    # CDP endpoint — localhost-only, never expose.
+    expose:
+      - "9223"
+    environment:
+      - CLOAKSERVE_PORT=9223
+    restart: unless-stopped
+
+  mcp-browser:
+    build: .
+    depends_on:
+      - obscura
+    # Internal port — routed by Caddy to /mcp-a
+    expose:
+      - "3000"
+    environment:
+      - OBSCURA_CDP_URL=ws://obscura:9222
+      - PORT=3000
+      - API_KEY=${API_KEY:?set API_KEY in .env}
+    restart: unless-stopped
+
+  mcp-cloak:
+    build: .
+    depends_on:
+      - cloakbrowser
+    # Internal port — routed by Caddy to /mcp-b
+    expose:
+      - "3001"
+    environment:
+      # Same code, different CDP endpoint.
+      - OBSCURA_CDP_URL=ws://cloakbrowser:9223
+      - PORT=3001
+      - API_KEY=${API_KEY:?set API_KEY in .env}
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:latest
+    depends_on:
+      - mcp-browser
+      - mcp-cloak
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

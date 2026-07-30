@@ -1,0 +1,18 @@
+mcp.domain.xyz {
+  # MCP endpoint A: Obscura (generic headless browser)
+  handle_path /mcp-a/* {
+    reverse_proxy mcp-browser:3000 {
+      uri strip_prefix /mcp-a
+    }
+  }
+
+  # MCP endpoint B: CloakBrowser (stealth / anti-detection)
+  handle_path /mcp-b/* {
+    reverse_proxy mcp-cloak:3001 {
+      uri strip_prefix /mcp-b
+    }
+  }
+
+  # Fallback 404
+  error 404
+}
