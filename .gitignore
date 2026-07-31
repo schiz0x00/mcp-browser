@@ -35,6 +35,12 @@ out/
 *.pem
 *.key
 
+# local MCP client config (has real API keys) — see .mcp.json.example
+.mcp.json
+
+# local-only Claude Code settings
+.claude/settings.local.json
+
 # archives
 *.tar
 *.tar.gz

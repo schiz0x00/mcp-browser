@@ -1,60 +1,155 @@
 services:
   obscura:
-    image: h4ckf0r0day/obscura
-    # CDP endpoint — localhost-only, never expose.
-    ports:
-      - "127.0.0.1:9222:9222"
+    # Pin the tag via .env; better still, replace :latest with a digest
+    # (image@sha256:...) once you've vetted a build — floating tags drift
+    # the CDP protocol version out from under playwright-core silently.
+    image: ${OBSCURA_IMAGE:-h4ckf0r0day/obscura:latest}
+    # CDP endpoint — reachable only on the compose network. Not published to
+    # the host: an unauthenticated CDP port is full control of the browser.
+    expose:
+      - "9222"
+    # Chrome renders into /dev/shm; the 64MB Docker default is a classic
+    # crash source under real page loads.
+    shm_size: "1gb"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Best-effort: this is a third-party image whose writable paths aren't
+    # documented here. /tmp covers common cases; verify against the actual
+    # image before relying on this in production and extend tmpfs as needed.
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+    healthcheck:
+      # Assumes a standard Chrome DevTools Protocol /json/version endpoint;
+      # adjust path if this image doesn't expose it.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9222/json/version >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
     restart: unless-stopped
 
   cloakbrowser:
-    image: cloakhq/cloakbrowser
+    image: ${CLOAKBROWSER_IMAGE:-cloakhq/cloakbrowser:latest}
     # Stealth browser with anti-detection fingerprinting.
     # CDP endpoint — localhost-only, never expose.
     expose:
       - "9223"
     environment:
       - CLOAKSERVE_PORT=9223
+    shm_size: "1gb"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9223/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9223/json/version >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
     restart: unless-stopped
 
   mcp-browser:
     build: .
     depends_on:
-      - obscura
+      obscura:
+        condition: service_healthy
     # Internal port — routed by Caddy to /mcp-a
     expose:
-      - "3000"
+      - "${MCP_A_PORT:-3000}"
+    env_file: .env
     environment:
-      - OBSCURA_CDP_URL=ws://obscura:9222
-      - PORT=3000
+      - CDP_URL=ws://obscura:9222
+      - PORT=${MCP_A_PORT:-3000}
       - API_KEY=${API_KEY:?set API_KEY in .env}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
     restart: unless-stopped
 
   mcp-cloak:
     build: .
     depends_on:
-      - cloakbrowser
+      cloakbrowser:
+        condition: service_healthy
     # Internal port — routed by Caddy to /mcp-b
     expose:
-      - "3001"
+      - "${MCP_B_PORT:-3001}"
+    env_file: .env
     environment:
-      # Same code, different CDP endpoint.
-      - OBSCURA_CDP_URL=ws://cloakbrowser:9223
-      - PORT=3001
+      # Same image, different CDP endpoint.
+      - CDP_URL=ws://cloakbrowser:9223
+      - PORT=${MCP_B_PORT:-3001}
       - API_KEY=${API_KEY:?set API_KEY in .env}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
     restart: unless-stopped
 
   caddy:
-    image: caddy:latest
+    # Pin the tag via .env; prefer a digest (image@sha256:...) in production.
+    image: ${CADDY_IMAGE:-caddy:latest}
     depends_on:
-      - mcp-browser
-      - mcp-cloak
+      mcp-browser:
+        condition: service_healthy
+      mcp-cloak:
+        condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:?set DOMAIN in .env}
+      - ACME_EMAIL=${ACME_EMAIL:?set ACME_EMAIL in .env}
+      # Upstream ports, so the Caddyfile hardcodes nothing environment-specific.
+      - MCP_A_PORT=${MCP_A_PORT:-3000}
+      - MCP_B_PORT=${MCP_B_PORT:-3001}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    cap_drop: [ALL]
+    # Ports 80/443 are privileged; cap_drop: ALL strips this even from root.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
     restart: unless-stopped
 
 volumes:

@@ -1,13 +1,19 @@
 {
   "name": "mcp-browser",
   "version": "1.0.0",
-  "description": "Dev-only hybrid MCP server: drives Obscura (CDP) via Playwright for web automation + traffic analysis",
-  "main": "dist/server.js",
+  "private": true,
+  "license": "MIT",
+  "description": "MCP server driving a headless browser over CDP via Playwright: web automation + traffic analysis, with per-session browser isolation",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "build": "node --max-old-space-size=4096 ./node_modules/typescript/bin/tsc",
     "start": "node dist/server.js",
-    "dev": "tsc -w"
+    "dev": "tsc -w",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run build && node --test dist/selftest.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
