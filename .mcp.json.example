@@ -2,12 +2,12 @@
   "mcpServers": {
     "browser-a": {
       "type": "http",
-      "url": "https://mcp.domain.xyz/mcp-a/mcp",
+      "url": "https://YOUR_DOMAIN_HERE/mcp-a/mcp",
       "headers": { "x-api-key": "YOUR_API_KEY_FROM_ENV" }
     },
     "browser-b": {
       "type": "http",
-      "url": "https://mcp.domain.xyz/mcp-b/mcp",
+      "url": "https://YOUR_DOMAIN_HERE/mcp-b/mcp",
       "headers": { "x-api-key": "YOUR_API_KEY_FROM_ENV" }
     }
   }
