@@ -5,6 +5,7 @@
 process.env.API_KEY = "selftest-dummy-key-do-not-use-in-prod-0000";
 process.env.RATE_LIMIT_MAX = "3";
 process.env.RATE_LIMIT_WINDOW_MS = "150";
+process.env.RATE_LIMIT_MAX_IPS = "5";
 // URL_ALLOWLIST intentionally left unset: config is a frozen singleton
 // parsed once at import, so the scheme/IP checks below are exercised on
 // their own; the allowlist suffix-match is a pure function tested in
@@ -14,7 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assertUrlAllowed, checkUrlAllowed, hostAllowedBySuffix, looksTextLike, truncateText, pushBounded } from "./browser";
 import { parseBool } from "./config";
-import { rateLimited } from "./server";
+import { rateLimited, rateBucketCount } from "./server";
 
 // --- assertUrlAllowed (finding 5: SSRF guard) -------------------------------
 
@@ -109,6 +110,18 @@ test("truncateText: caps long text at the byte budget and marks it truncated", (
   assert.match(out, /showing 100 of 1000 bytes/);
 });
 
+test("truncateText: never splits a multi-byte UTF-8 character", () => {
+  // 99 ascii bytes + "é" (0xC3 0xA9) = 101 bytes total; a 100-byte cap lands
+  // exactly between the two bytes of "é".
+  const text = "a".repeat(99) + "é";
+  const out = truncateText(text, 100);
+  const head = out.split("\n[...TRUNCATED")[0];
+  assert.equal(head, "a".repeat(99));
+  assert.ok(!head.includes("�"), "must not contain a UTF-8 replacement character");
+  assert.equal(Buffer.byteLength(head, "utf8"), 99);
+  assert.match(out, /showing 99 of 101 bytes/);
+});
+
 // --- response size measurement policy (memory regression: response.body() ---
 // --- read on every response, even video/large-asset ones) ------------------
 
@@ -133,4 +146,12 @@ test("rateLimited: allows up to RATE_LIMIT_MAX, blocks the next, then resets aft
   await new Promise((resolve) => setTimeout(resolve, 200)); // > RATE_LIMIT_WINDOW_MS=150
 
   assert.equal(rateLimited(ip), false); // window has slid past the old hits
+});
+
+test("rateLimited: bucket map never exceeds RATE_LIMIT_MAX_IPS", () => {
+  // RATE_LIMIT_MAX_IPS=5 (see header env override). Absolute bound, not a
+  // delta off the pre-test count — robust to whatever other tests already
+  // inserted, and to node:test's execution order.
+  for (let i = 0; i < 20; i++) rateLimited(`cap-evict-ip-${i}`);
+  assert.ok(rateBucketCount() <= 5, `expected size <= 5, got ${rateBucketCount()}`);
 });

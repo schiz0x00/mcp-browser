@@ -1,9 +1,9 @@
 services:
   obscura:
-    # Pin the tag via .env; better still, replace :latest with a digest
-    # (image@sha256:...) once you've vetted a build — floating tags drift
-    # the CDP protocol version out from under playwright-core silently.
-    image: ${OBSCURA_IMAGE:-h4ckf0r0day/obscura:latest}
+    # Pin via OBSCURA_DIGEST in .env (appends @sha256:... to the image ref
+    # below), or override OBSCURA_IMAGE with an exact tag. Floating :latest
+    # drifts the CDP protocol version out from under playwright-core silently.
+    image: ${OBSCURA_IMAGE:-h4ckf0r0day/obscura:latest}${OBSCURA_DIGEST:+@}${OBSCURA_DIGEST}
     # CDP endpoint — reachable only on the compose network. Not published to
     # the host: an unauthenticated CDP port is full control of the browser.
     expose:
@@ -36,7 +36,8 @@ services:
     restart: unless-stopped
 
   cloakbrowser:
-    image: ${CLOAKBROWSER_IMAGE:-cloakhq/cloakbrowser:latest}
+    # Pin via CLOAKBROWSER_DIGEST in .env (appends @sha256:... below).
+    image: ${CLOAKBROWSER_IMAGE:-cloakhq/cloakbrowser:latest}${CLOAKBROWSER_DIGEST:+@}${CLOAKBROWSER_DIGEST}
     # Stealth browser with anti-detection fingerprinting.
     # CDP endpoint — localhost-only, never expose.
     expose:
@@ -117,8 +118,9 @@ services:
     restart: unless-stopped
 
   caddy:
-    # Pin the tag via .env; prefer a digest (image@sha256:...) in production.
-    image: ${CADDY_IMAGE:-caddy:latest}
+    # Pin via CADDY_DIGEST in .env (appends @sha256:... below), or override
+    # CADDY_IMAGE with an exact tag.
+    image: ${CADDY_IMAGE:-caddy:latest}${CADDY_DIGEST:+@}${CADDY_DIGEST}
     depends_on:
       mcp-browser:
         condition: service_healthy

@@ -74,16 +74,31 @@ export const config = Object.freeze({
   // SSRF guard (browser.ts assertUrlAllowed).
   allowPrivateIps: bool("ALLOW_PRIVATE_IPS", false),
   urlAllowlist: csv("URL_ALLOWLIST"),
+  // Opt-in, off by default: pin the DNS-resolved IP into the request instead
+  // of letting Chrome re-resolve at connect time, closing the residual
+  // DNS-rebind window documented on assertUrlAllowed. NOT YET WIRED — this
+  // flag exists but navigate()/analyzeTraffic() don't act on it yet (see
+  // TODO comments there). Wiring it correctly needs a per-request Host-header
+  // rewrite (SNI breaks otherwise on virtual-hosted HTTPS origins); tracked,
+  // not done in P0. See plan file for reasoning.
+  ssrfPinIp: bool("SSRF_PIN_IP", false),
 
   // Traffic log bounds.
   maxTrafficEntries: int("MAX_TRAFFIC_ENTRIES", 1000),
   maxPostBodyBytes: int("MAX_POST_BODY_BYTES", 4096),
   maxResponseBytes: int("MAX_RESPONSE_BYTES", 1048576),
+  // Ring-buffer cap for console/pageerror events (browser.ts consoleLog),
+  // same pushBounded mechanism as the traffic log above.
+  maxConsoleEvents: int("MAX_CONSOLE_EVENTS", 500),
   // Above this, a response body read to measure size (only attempted when
   // content-length is absent — see browser.ts measureResponseSize) is
   // discarded rather than reported, so traffic logging never holds a large
   // body just to report its length.
   maxBodyMeasureBytes: int("MAX_BODY_MEASURE_BYTES", 262144),
+
+  // download_file/upload bounds (P4). See browser.ts downloadFile/upload.
+  maxDownloadBytes: int("MAX_DOWNLOAD_BYTES", 10485760),
+  maxUploadTotalBytes: int("MAX_UPLOAD_TOTAL_BYTES", 10485760),
 
   // Timeouts.
   evalTimeoutMs: int("EVAL_TIMEOUT_MS", 5000),
@@ -92,6 +107,11 @@ export const config = Object.freeze({
   // HTTP layer.
   rateLimitMax: int("RATE_LIMIT_MAX", 600),
   rateLimitWindowMs: int("RATE_LIMIT_WINDOW_MS", 60000),
+  // LRU cap on distinct client-IP buckets (server.ts rateLimited). Oldest
+  // bucket is evicted once this many exist, independent of the reaper's
+  // time-based sweep — bounds memory under an IP-spoofed flood even before
+  // the 60s reaper runs.
+  rateLimitMaxIps: int("RATE_LIMIT_MAX_IPS", 10000),
   trustProxy: bool("TRUST_PROXY", false),
   allowedHosts: csv("ALLOWED_HOSTS"),
   allowedOrigins: csv("ALLOWED_ORIGINS"),
