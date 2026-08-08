@@ -1,0 +1,94 @@
+name: Release
+
+# Fires on tag push (e.g. v1.1.0). release-please cuts the tag; this job
+# publishes the artifacts that reference it: npm package (with provenance),
+# multi-arch OCI image on GHCR, SBOM, cosign keyless signature.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # OIDC → npm provenance attestation.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm publish --access public --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  ghcr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Push image to GHCR + keyless cosign attestation over OIDC.
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tag both :vX.Y.Z and :latest. GITHUB_REF_NAME is the tag (e.g. v1.1.0).
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # SBOM + provenance ride the same buildx invocation. `mode=max`
+          # gets file-level provenance, at some build-time cost — acceptable
+          # for a release cadence measured in weeks, not minutes.
+          sbom: true
+          provenance: mode=max
+
+      # Keyless cosign — no long-lived key on disk. The workflow's OIDC
+      # identity becomes the signer, and the transparency-log entry lands on
+      # Rekor. Verify with:
+      #   cosign verify ghcr.io/OWNER/mcp-browser:vX.Y.Z \
+      #     --certificate-identity-regexp 'https://github.com/OWNER/mcp-browser/.*' \
+      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          echo "$TAGS" | xargs -I {} cosign sign --yes {}@${DIGEST}
