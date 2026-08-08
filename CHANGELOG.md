@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0](https://github.com/schiz0x00/mcp-browser/compare/v1.0.0...v1.1.0) (2026-08-08)
+
+
+### Features
+
+* add observability, expand tool surface, CLI entrypoint, packaging scaffolding ([ab97232](https://github.com/schiz0x00/mcp-browser/commit/ab972325d598677cd2c71647983382e9abf741e5))
+* **examples:** add MCP client config snippets for Claude Code, Desktop, Cursor, Windsurf, Cline ([519409c](https://github.com/schiz0x00/mcp-browser/commit/519409c1007f53b68cff6b45b5bb67cf02621b45))
+
+
+### Documentation
+
+* add architecture, threat model, tools reference, changelog, README updates ([f9132fc](https://github.com/schiz0x00/mcp-browser/commit/f9132fc1d40b221510e5a81124c06a47f3e0731e))
+
 ## [Unreleased]
 
 ### Added
