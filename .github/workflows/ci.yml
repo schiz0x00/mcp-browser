@@ -4,8 +4,15 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  typecheck:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -26,6 +33,53 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
       # Compiles, then runs the self-check against the emitted JS. No browser
       # is launched: the suite covers the SSRF guard, rate limiter and parsers.
       - run: pnpm test
+
+      # Re-run the already-built suite with coverage instrumentation. Kept as
+      # a separate step (rather than replacing `pnpm test` above) so the
+      # human-readable pass/fail log — what you actually debug a red build
+      # from — is untouched; this step only adds the lcov file on top.
+      - run: node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage.lcov dist/selftest.js
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-node-${{ matrix.node-version }}
+          path: coverage.lcov
+          retention-days: 14
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Blocking on purpose: a new high-severity CVE in a prod dependency
+      # should fail the build, not slide by quietly.
+      - run: pnpm audit --prod --audit-level=high
+        continue-on-error: false

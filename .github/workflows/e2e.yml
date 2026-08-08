@@ -1,0 +1,35 @@
+name: E2E
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Before setup-node, so `cache: pnpm` can find the binary. The version
+      # comes from the packageManager field, not from this line.
+      - run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      # `playwright` (the devDependency, bundled-browser variant) drives this
+      # install — the runtime's own `playwright-core` never downloads a
+      # browser. Chromium only: the E2E suite doesn't touch firefox/webkit.
+      - run: npx playwright install --with-deps chromium
+      - run: pnpm run build
+      - run: pnpm run e2e
