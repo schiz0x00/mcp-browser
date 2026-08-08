@@ -55,7 +55,7 @@
     "e2e:stealth": "RUN_STEALTH_E2E=1 node --test dist/e2e/stealth.test.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "express": "^4.19.2",
     "js-yaml": "^5.2.3",
     "pino": "^10.3.1",
