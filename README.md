@@ -68,7 +68,30 @@ Sessions cannot read each other's pages, cookies, or captured requests.
 Gated tools are **not registered at all** unless their flag is on — the model
 never even sees them in the tool list.
 
-## Quick start
+## Documentation
+
+| | |
+|:--|:--|
+| [`docs/tools.md`](docs/tools.md) | Per-tool reference: input schema, return shape, example call. |
+| [`docs/architecture.md`](docs/architecture.md) | How Caddy, the two backends, and per-session isolation fit together. |
+| [`docs/threat-model.md`](docs/threat-model.md) | STRIDE write-up: what's defended against, what isn't. |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history. |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, PR process. |
+
+## Quick start — local (stdio, no server)
+
+Point it at a Chrome you started locally, no Docker or DNS:
+
+```bash
+google-chrome --headless=new --remote-debugging-port=9222 &
+npx -y mcp-browser --stdio
+```
+
+Then add the stdio block from [`examples/`](examples/) to your MCP client
+config. No `API_KEY` needed in stdio mode — the auth layer only fires on the
+HTTP transport.
+
+## Quick start — server (Docker + Caddy + HTTPS)
 
 > [!IMPORTANT]
 > DNS (`A`/`AAAA`) must already point `$DOMAIN` at the host before you start,
@@ -95,9 +118,18 @@ curl https://mcp.yourdomain.com/mcp-a/health   # {"ok":true,"sessions":0}
 curl https://mcp.yourdomain.com/mcp-b/health
 ```
 
-`/health` is the only unauthenticated route. It returns `503` when the browser
-backend is unreachable, and doubles as the container healthcheck — Caddy will
-not start until both MCP servers report healthy.
+`/health`, `/live`, `/ready`, and `/metrics` are the unauthenticated routes.
+
+- `/live` — process is up (Kubernetes liveness / systemd).
+- `/ready` — browser is connected and this server can serve tool calls
+  (Kubernetes readiness / load balancers). Returns `503` when the browser
+  backend is unreachable, and doubles as the container healthcheck.
+- `/health` — alias for `/ready`, kept for the pre-P5 probe path.
+- `/metrics` — Prometheus text (tool call counts + latency histogram,
+  SSRF blocks, rate-limit hits, browser reconnects, active sessions,
+  download bytes).
+
+Caddy will not start until both MCP servers report healthy.
 
 ### Connect Claude Code
 
