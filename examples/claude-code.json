@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "browser-a": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp-a/mcp",
+      "headers": { "x-api-key": "YOUR_KEY_HERE" }
+    },
+    "browser-b": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp-b/mcp",
+      "headers": { "x-api-key": "YOUR_KEY_HERE" }
+    },
+    "browser-a-stdio": {
+      "_comment": "stdio mode (P6): requires a local Chrome started with --remote-debugging-port=9222",
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-browser", "--stdio"],
+      "env": { "CDP_URL": "ws://127.0.0.1:9222" }
+    },
+    "browser-b-stdio": {
+      "_comment": "stdio mode (P6): point at a second local Chrome (--remote-debugging-port=9223) to run browser-a and browser-b side by side locally",
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-browser", "--stdio"],
+      "env": { "CDP_URL": "ws://127.0.0.1:9223" }
+    }
+  }
+}

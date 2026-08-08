@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "browser-a-stdio": {
+      "_comment": "stdio mode (P6): requires a local Chrome started with --remote-debugging-port=9222",
+      "command": "npx",
+      "args": ["-y", "mcp-browser", "--stdio"],
+      "env": { "CDP_URL": "ws://127.0.0.1:9222" }
+    },
+    "browser-a-http-via-remote": {
+      "_comment": "Claude Desktop only speaks stdio -- this bridges to the HTTPS deployment via mcp-remote",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://mcp.example.com/mcp-a/mcp",
+        "--header",
+        "x-api-key:YOUR_KEY_HERE"
+      ]
+    }
+  }
+}

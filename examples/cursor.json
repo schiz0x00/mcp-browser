@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "browser-a": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp-a/mcp",
+      "headers": { "x-api-key": "YOUR_KEY_HERE" }
+    },
+    "browser-a-stdio": {
+      "_comment": "stdio mode (P6): requires a local Chrome started with --remote-debugging-port=9222",
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-browser", "--stdio"],
+      "env": { "CDP_URL": "ws://127.0.0.1:9222" }
+    }
+  }
+}
