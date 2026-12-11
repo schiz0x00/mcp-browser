@@ -5,7 +5,7 @@
 // src/session-log.test.ts. Entry storage lives in BrowserSession; the
 // recording itself happens in the registerTool wrapper in src/tools.ts.
 import { truncateChars } from "./analysis";
-import { isCredentialParamName, redactUrl, redactUrlsInText } from "./redact";
+import { isCredentialParamName, redactUrl, scrubCredentialAssignments } from "./redact";
 
 /** One recorded tool call. `args` is a redacted summary (see
  * `summarizeToolArgs`), never the caller's raw arguments: secret-bearing
@@ -61,7 +61,9 @@ export class SessionLogStore {
       tool: entry.tool,
       ok: entry.ok,
       durationMs: Math.max(0, Math.round(entry.durationMs)),
-      ...(entry.error !== undefined ? { error: truncateChars(redactUrlsInText(entry.error.slice(0, 8192)), 300) } : {}),
+      ...(entry.error !== undefined
+        ? { error: truncateChars(scrubCredentialAssignments(entry.error.slice(0, 8192)), 300) }
+        : {}),
       args: boundedArgs,
     };
     this.entries.push(stored);
@@ -212,19 +214,14 @@ function redactUrlFragment(value: string): string {
   // redactUrl's unparseable-input fallback cuts everything from the first
   // ?/# — right for a would-be URL, wrong for a path fragment like
   // "/api/items?page=2" whose non-credential params are fine to keep.
-  // Only hand it absolute URLs and leading ?/# fragments; the regex below
-  // scrubs credential params in everything else.
+  // Only hand it absolute URLs and leading ?/# fragments; everything else
+  // goes to scrubCredentialAssignments, which additionally decodes
+  // percent-encoded separators and recurses into benign values — a local
+  // regex pass kept `next=token=…` (the `=` rides in the value) and
+  // `next=%3Ftoken%3D…` verbatim.
   const parsed =
     /^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith("?") || value.startsWith("#") ? redactUrl(value) : value;
-  // `;` separates assignments too (matrix parameters, cookie-style
-  // fragments): without it a value like "a=1;token=x" would swallow the
-  // nested assignment into the first value and never rescan it.
-  // `?` is excluded from both charsets: a nested assignment after a `?`
-  // inside a preceding value ("next=/cb?token=…") is matched as its own
-  // assignment instead of being swallowed into that value.
-  return parsed.replace(/(^|[?&#;])([^=\s?&#;]+)=([^&#;\s?]*)/g, (match, sep: string, name: string) =>
-    isCredentialParamName(name) ? `${sep}${name}=[REDACTED]` : match
-  );
+  return scrubCredentialAssignments(parsed);
 }
 
 function summarizeString(key: string, value: string): string {

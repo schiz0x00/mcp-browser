@@ -29,22 +29,50 @@ export function isCredentialParamName(name: string): boolean {
  * discover_api samples and log/error scrubbing apply one definition. */
 export function scrubCredentialAssignments(text: string, depth = 0): string {
   if (depth > 4 || text === "") return text;
+  // Decode repeatedly (bounded): one pass turns a double-encoded target
+  // (`%253Fcode%253D…`, which is what searchParams hands us for a
+  // triple-encoded URL) into a single-encoded one whose separators are
+  // still escapes, and a single decode left those assignments invisible.
+  // `%25` stays in the trigger set while such layers remain; a malformed
+  // escape stops the loop and the text is scrubbed as-is.
   let decoded = text;
-  if (/%3f|%26|%3d|%3b|%23/i.test(decoded)) {
+  for (let pass = 0; pass < 4; pass++) {
+    if (!/%3f|%26|%3d|%3b|%23|%25/i.test(decoded)) break;
     try {
-      decoded = decodeURIComponent(decoded);
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
     } catch {
-      /* malformed escapes: scrub the text as-is */
+      break;
     }
   }
-  const urlScrubbed = redactUrlsInText(decoded);
-  return urlScrubbed.replace(
-    /(^|[?&#;])([^=\s?&#;]+)=([^&#;\s?]*)/g,
+  return assignmentPass(redactUrlsInText(decoded), depth);
+}
+
+/** The assignment pass over text whose URLs were already scrubbed by the
+ * caller's redactUrlsInText pass: credential names are blanked, benign
+ * values recurse via scrubParamValue. */
+function assignmentPass(text: string, depth: number): string {
+  // Separators include whitespace/quotes/brackets, not only ?&#;: a bare
+  // fragment inside error prose ("bad pattern next=token=…") has a space
+  // before the name, and `^`-only-at-string-start missed it entirely.
+  return text.replace(
+    /(^|[?&#;\s"'`<([])([^=\s?&#;]+)=([^&#;\s?]*)/g,
     (_match, sep: string, name: string, value: string) =>
-      isCredentialParamName(name)
-        ? `${sep}${name}=[REDACTED]`
-        : `${sep}${name}=${scrubCredentialAssignments(value, depth + 1)}`
+      isCredentialParamName(name) ? `${sep}${name}=[REDACTED]` : `${sep}${name}=${scrubParamValue(value, depth + 1)}`
   );
+}
+
+/** Scrub one benign assignment's value. A value carrying a URL was
+ * already scrubbed by the enclosing redactUrlsInText pass (which recurses
+ * through redactUrl), so only the assignment pass re-runs on it —
+ * re-entering the URL pass per nesting level made a chain of nested
+ * redirect targets (`?next=<long URL>` × 25) exponential, while the
+ * assignment pass alone still catches the `=`-chains inside it. Values
+ * without a URL get the full decode + URL + assignment treatment. */
+function scrubParamValue(value: string, depth: number): string {
+  if (depth > 4) return value;
+  return value.includes("://") ? assignmentPass(value, depth) : scrubCredentialAssignments(value, depth);
 }
 
 /** Redact credentials (userinfo, sensitive query params, and a fragment
@@ -76,15 +104,19 @@ export function redactUrl(rawUrl: string): string {
   // A benign parameter's VALUE can itself carry nested credential
   // assignments (`next=/reset?code=…`): scrub those too, rebuilding the
   // parameter list (duplicates preserved, credential values already
-  // blanked above) only when a benign value actually changes.
+  // blanked above) only when a benign value actually changes. The mapped
+  // list is computed ONCE: probing with some() and recomputing with map()
+  // scrubbed every nested target twice per level, which is exponential
+  // on a chain of nested redirect targets.
   const entries = [...url.searchParams.entries()];
-  if (entries.some(([key, value]) => !REDACT_QUERY_PARAM.test(key) && scrubCredentialAssignments(value) !== value)) {
-    const mapped = entries.map(([key, value]): [string, string] => [
-      key,
-      REDACT_QUERY_PARAM.test(key) ? "[REDACTED]" : scrubCredentialAssignments(value),
-    ]);
-    url.search = new URLSearchParams(mapped).toString();
-  }
+  let changed = false;
+  const mapped = entries.map(([key, value]): [string, string] => {
+    if (REDACT_QUERY_PARAM.test(key)) return [key, "[REDACTED]"];
+    const scrubbed = scrubCredentialAssignments(value);
+    if (scrubbed !== value) changed = true;
+    return [key, scrubbed];
+  });
+  if (changed) url.search = new URLSearchParams(mapped).toString();
   // A plain anchor (#section) stays; a fragment with key=value pairs goes.
   if (url.hash.includes("=")) url.hash = "[REDACTED]";
   return url.toString();

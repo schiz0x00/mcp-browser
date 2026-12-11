@@ -1019,7 +1019,7 @@ async function waitForCdpReady(port: number, timeoutMs = 10000): Promise<void> {
   let lastErr: unknown;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) });
       if (res.ok) return;
     } catch (err) {
       lastErr = err;

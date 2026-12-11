@@ -165,6 +165,14 @@ test("summarizeToolArgs: urlContains-style fragments lose credential values, lik
   const nested = summarizeToolArgs("get_traffic", { urlContains: "next=/cb?token=NESTEDSECRET" });
   assert.ok(!JSON.stringify(nested).includes("NESTEDSECRET"), JSON.stringify(nested));
   assert.ok(String(nested.urlContains).includes("[REDACTED]"), JSON.stringify(nested));
+  // A benign assignment whose VALUE is a credential assignment (`=` rides
+  // in the value charset) and the percent-encoded spelling of the same
+  // shape must both lose the credential.
+  for (const frag of ["next=token=abc123", "next=%3Ftoken%3Dabc123"]) {
+    const summary = summarizeToolArgs("get_traffic", { urlContains: frag });
+    assert.ok(!JSON.stringify(summary).includes("abc123"), `${frag} leaked into ${JSON.stringify(summary)}`);
+    assert.ok(String(summary.urlContains).includes("[REDACTED]"), JSON.stringify(summary));
+  }
 });
 
 test("summarizableTools: every special-handler tool is listed, not only allowlisted ones", () => {
@@ -252,6 +260,13 @@ test("SessionLogStore.record: error credentials are redacted before storage, ove
   assert.ok(failed, "the failed entry is stored");
   assert.ok(!(failed.error ?? "").includes("SECRETTOKEN"), failed.error);
   assert.match(failed.error ?? "", /access_token=%5BREDACTED%5D|access_token=\[REDACTED\]/);
+
+  // A bare credential fragment in error text (no scheme URL for
+  // redactUrlsInText to match) is scrubbed too.
+  store.record({ tool: "get_traffic", ok: false, durationMs: 1, error: "bad pattern next=token=BARESECRET", args: {} });
+  const bare = store.query({ failedOnly: true }).at(-1);
+  assert.ok(bare, "the bare-fragment failure is stored");
+  assert.ok(!(bare.error ?? "").includes("BARESECRET"), bare.error);
 
   // A summary that composes past the serialized cap (raw nested args)
   // is replaced wholesale, bounding retained heap per entry.

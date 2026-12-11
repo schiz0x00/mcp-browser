@@ -574,6 +574,9 @@ export interface ExportableRequest {
   requestHeaders: Record<string, string>;
   postData?: string;
   postBodyTruncated?: boolean;
+  /** True when `url` was cut at capture (truncation marker included):
+   * rendered as a placeholder with a warning, never as the target. */
+  urlTruncated?: boolean;
 }
 
 export type RequestExportFormat = "curl" | "fetch" | "httpie";
@@ -634,8 +637,8 @@ function exportableHeaders(
 /**
  * Render one captured request as a ready-to-run curl/fetch/httpie snippet.
  * Shell quoting is single-quote based throughout. The body is included
- * only when it was captured untruncated; a truncated body and a scrubbed
- * cookie header are called out in leading comments instead. With
+ * only when it was captured untruncated; a truncated body or URL and a
+ * scrubbed cookie header are called out in leading comments instead. With
  * `allowCookies` off (the default), cookie headers are dropped even if a
  * caller hands this a raw entry that still has a real value.
  */
@@ -648,6 +651,14 @@ export function formatRequestExport(
   const { headers, scrubbedCookie } = exportableHeaders(entry, allowCookies);
   const commentPrefix = format === "fetch" ? "//" : "#";
   const warnings: string[] = [];
+  const urlTruncated = entry.urlTruncated === true;
+  const displayUrl = urlTruncated ? "https://example.com/<url-truncated>" : entry.url;
+  if (urlTruncated) {
+    warnings.push(
+      "WARNING: the captured URL was truncated (MAX_URL_BYTES) and is replaced by a placeholder below — " +
+        "running this will NOT target the original URL"
+    );
+  }
   const bodyTruncated = entry.postBodyTruncated === true && entry.postData !== undefined;
   if (bodyTruncated) {
     warnings.push(
@@ -661,7 +672,7 @@ export function formatRequestExport(
   const body = !bodyTruncated && entry.postData !== undefined ? entry.postData : undefined;
   const lines = warnings.map((w) => `${commentPrefix} ${w}`);
   if (format === "curl") {
-    const parts = [`curl -X ${shellQuote(entry.method)} ${shellQuote(entry.url)}`];
+    const parts = [`curl -X ${shellQuote(entry.method)} ${shellQuote(displayUrl)}`];
     for (const [name, value] of headers) parts.push(`-H ${shellQuote(`${name}: ${value}`)}`);
     if (body !== undefined) parts.push(`--data-raw ${shellQuote(body)}`);
     lines.push(parts.join(" \\\n  "));
@@ -677,7 +688,7 @@ export function formatRequestExport(
         `${commentPrefix} WARNING: the captured request has a body, but fetch() cannot send one with ${upperMethod} — the body is omitted below`
       );
     }
-    lines.push(`await fetch(${JSON.stringify(entry.url)}, {`);
+    lines.push(`await fetch(${JSON.stringify(displayUrl)}, {`);
     lines.push(`  method: ${JSON.stringify(entry.method)},`);
     if (headers.length > 0) {
       lines.push(`  headers: {`);
@@ -694,7 +705,7 @@ export function formatRequestExport(
     // The method is page-controlled (any HTTP token, `|`/backtick/`$`
     // included): it is quoted like every other httpie argument, or a
     // snippet like `http x|id 'https://…'` executes when pasted.
-    parts.push(shellQuote(entry.method), shellQuote(entry.url));
+    parts.push(shellQuote(entry.method), shellQuote(displayUrl));
     for (const [name, value] of headers) parts.push(shellQuote(`${name}:${value}`));
     lines.push(parts.join(" "));
   }
@@ -1193,10 +1204,21 @@ export function auditPage(input: {
     // exactly the kind of finding this check exists for. Under policy
     // intersection a wildcard is effective only where every policy that
     // names the directive carries it.
-    const directiveNames = [...new Set(cspPolicies.flatMap((policy) => [...policy.keys()]))].sort();
-    for (const directive of directiveNames) {
-      const defining = cspPolicies.filter((policy) => policy.has(directive));
-      if (defining.length > 0 && defining.every((policy) => (policy.get(directive) ?? []).includes("*"))) {
+    // One pass tallies, per directive, how many policies define it and how
+    // many of those carry `*`: re-filtering every policy per directive was
+    // quadratic on a comma-joined header with thousands of policies.
+    const wildcardCounts = new Map<string, { defining: number; wildcard: number }>();
+    for (const policy of cspPolicies) {
+      for (const [name, tokens] of policy) {
+        const counts = wildcardCounts.get(name) ?? { defining: 0, wildcard: 0 };
+        counts.defining++;
+        if (tokens.includes("*")) counts.wildcard++;
+        wildcardCounts.set(name, counts);
+      }
+    }
+    for (const directive of [...wildcardCounts.keys()].sort()) {
+      const counts = wildcardCounts.get(directive) as { defining: number; wildcard: number };
+      if (counts.wildcard === counts.defining) {
         add(
           "csp-wildcard-source",
           "low",

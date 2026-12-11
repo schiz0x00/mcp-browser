@@ -516,6 +516,20 @@ test("redactUrl / redact: credentials never reach a log line", () => {
     assert.ok(!/NESTED[1-4]/.test(out), out);
     assert.ok(out.includes("[REDACTED]") || out.includes("%5BREDACTED%5D"), out);
   }
+  // Double-encoded nested credentials: searchParams decodes one layer, so
+  // the value reaching the scrubber still carries %3F/%3D as %253F/%253D —
+  // those must be decoded (repeatedly) before the assignment pass.
+  const doubleEncoded = redactUrl("https://app.example/cb?next=%25252Freset%25253Fcode%25253DSECRET");
+  assert.ok(!doubleEncoded.includes("SECRET"), doubleEncoded);
+  // A chain of nested redirect targets (~650 chars, 25 levels) must scrub
+  // in linear time: scrubbing each level twice (probe + rebuild, URL pass
+  // + assignment recursion) made this exponential and froze the event loop.
+  let nestedChain = "https://x.example/?token=SECRET";
+  for (let i = 0; i < 25; i++) nestedChain = `https://x.example/?next=${encodeURIComponent(nestedChain)}`;
+  const chainStart = Date.now();
+  const chainOut = redactUrl(nestedChain);
+  assert.ok(Date.now() - chainStart < 2000, "nested redirect chain scrubbed promptly");
+  assert.ok(!chainOut.includes("SECRET"), chainOut);
 
   const err = redact(new Error("failed (at https://a.example/?access_token=abc123)")) as {
     message: string;
@@ -551,6 +565,11 @@ test("scrubCredentialAssignments: bare fragments (no scheme URL) lose credential
   assert.ok(!out.includes("BAREFRAGSECRET"), out);
   assert.ok(out.includes("[REDACTED]"), out);
   assert.ok(!scrubCredentialAssignments("next=/cb?token=NESTEDBARE").includes("NESTEDBARE"));
+  // A benign assignment whose value is itself a credential assignment
+  // (`next=token=…`, the `=` rides inside the value charset).
+  assert.ok(!scrubCredentialAssignments("next=token=NESTEDEQ").includes("NESTEDEQ"));
+  // Double-encoded separators decode repeatedly until assignments appear.
+  assert.ok(!scrubCredentialAssignments("next=%252Freset%253Fcode%253DSECRET").includes("SECRET"));
 });
 
 test("redactUrlsInText: credentials after a `)` or `'` inside the URL are still redacted", () => {
@@ -1485,6 +1504,27 @@ test("validateRequestRule: mock defaults materialize; mismatched fields and forb
       validateRequestRule({ urlPattern: "**/x", action: "block", resourceTypes: ["imag"] }, { allowCookies: false }),
     /unknown resource type.*valid values/
   );
+  // Spellings Chromium never reports (Playwright's Chromium mapping sends
+  // Preflight to "other", subframe documents to "document" and beacons to
+  // "ping") are rejected like unknown values, not stored to never match.
+  for (const neverReported of ["beacon", "preflight", "iframe", "object"]) {
+    assert.throws(
+      () =>
+        validateRequestRule(
+          { urlPattern: "**/x", action: "block", resourceTypes: [neverReported] },
+          { allowCookies: false }
+        ),
+      /unknown resource type/,
+      neverReported
+    );
+  }
+  assert.deepEqual(
+    validateRequestRule(
+      { urlPattern: "**/x", action: "block", resourceTypes: ["ping", "cspreport", "texttrack", "other"] },
+      { allowCookies: false }
+    ).resourceTypes,
+    ["ping", "cspreport", "texttrack", "other"]
+  );
   // A lone mock `content-type` HEADER becomes the stored contentType (and
   // leaves the headers); an explicit contentType wins over the header.
   const headerTyped = validateRequestRule(
@@ -2081,6 +2121,12 @@ test("stringifyEvaluateResult: BigInt, circular, RegExp and Error results serial
   assert.deepEqual(JSON.parse(stringifyEvaluateResult(undefined)), { result: null });
   // A nested BigInt deep in an ordinary result survives too.
   assert.deepEqual(JSON.parse(stringifyEvaluateResult({ n: 7n, list: [1n] })), { result: { n: "7", list: ["1"] } });
+  // A repeated (shared but acyclic) reference is NOT circular: Playwright
+  // preserves identity for repeated refs, so both positions serialize fully.
+  const shared = { x: 1 };
+  assert.deepEqual(JSON.parse(stringifyEvaluateResult({ a: shared, b: shared, list: [shared] })), {
+    result: { a: { x: 1 }, b: { x: 1 }, list: [{ x: 1 }] },
+  });
 });
 
 test("cleanErrorMessage: keeps what failed, drops terminal codes and the call log", () => {

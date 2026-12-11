@@ -966,6 +966,10 @@ export function validateRequestRule(input: RequestRuleInput, opts: { allowCookie
     // long-form aliases), rejecting anything else: a stored-but-never-
     // matching spelling (`XMLHttpRequest`, `Document`) would silently
     // disable a block/mock rule. Duplicates collapse after mapping.
+    // Exactly the spellings Playwright's Chromium mapping can produce:
+    // beacons report as "ping", preflights as "other" and subframe
+    // documents as "document", so beacon/preflight/iframe/object are
+    // deliberately absent — accepting them stored rules that never fire.
     const VALID_RESOURCE_TYPES = new Set([
       "document",
       "stylesheet",
@@ -979,12 +983,8 @@ export function validateRequestRule(input: RequestRuleInput, opts: { allowCookie
       "eventsource",
       "websocket",
       "manifest",
-      "beacon",
       "ping",
       "cspreport",
-      "preflight",
-      "iframe",
-      "object",
       "other",
     ]);
     const normalized: string[] = [];

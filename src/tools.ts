@@ -149,20 +149,28 @@ export function cleanErrorMessage(message: string): string {
  * graphs, both of which make a plain JSON.stringify THROW (failing the
  * whole tool call for an inspection of e.g. a framework state object with
  * parent references). BigInts become their decimal strings, RegExp/Error
- * values their String() form, and a repeated (circular) object
- * "[Circular]". An undefined result becomes null so the key survives.
+ * values their String() form, and a reference to an ancestor object
+ * "[Circular]" (a merely repeated object serializes again, in full). An
+ * undefined result becomes null so the key survives.
  * Exported for tests. */
 export function stringifyEvaluateResult(result: unknown): string {
-  const seen = new WeakSet<object>();
+  // Ancestor stack, not a seen-set: Playwright preserves identity for
+  // repeated references, so a shared (acyclic) object appears at several
+  // positions and must serialize fully at each — only a reference to one
+  // of its own ancestors is circular. The replacer's holder (`this`) is
+  // the parent container; popping finished branches back to it keeps the
+  // stack equal to the current ancestor chain.
+  const ancestors: object[] = [];
   return JSON.stringify(
     { result: result === undefined ? null : result },
-    (_key, value: unknown) => {
+    function (this: object, _key: string, value: unknown) {
       if (typeof value === "bigint") return value.toString();
       if (value instanceof RegExp || value instanceof Error) return String(value);
       if (typeof value === "function") return String(value);
       if (typeof value === "object" && value !== null) {
-        if (seen.has(value)) return "[Circular]";
-        seen.add(value);
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) ancestors.pop();
+        if (ancestors.includes(value)) return "[Circular]";
+        ancestors.push(value);
       }
       return value;
     },
@@ -739,7 +747,8 @@ export function buildServer(sessionId: string): McpServer {
         "`headers` and `removeHeaders`, the `headers` value wins. Rules run newest-first. Returns " +
         "the rule as stored, with its `id` (for remove_request_rule). Does not invalidate snapshot refs. " +
         "Rules match the URL a request starts with: redirect hops are not re-matched against rules (the SSRF " +
-        "guard still judges every hop), and for WebSockets only `block` applies. A mock `headers` entry named " +
+        "guard still judges every hop), and for WebSockets only `block` applies (and only while " +
+        "the SSRF guard and SSRF_GUARD_WEBSOCKETS are on). A mock `headers` entry named " +
         "`content-type` is used as the response content type when `contentType` is unset, and dropped from the " +
         "response headers either way.",
       inputSchema: {
@@ -754,7 +763,7 @@ export function buildServer(sessionId: string): McpServer {
           .max(20)
           .optional()
           .describe(
-            "Only apply to these resource types (lowercase Playwright spellings: document, stylesheet, image, media, font, script, texttrack, xhr, fetch, eventsource, websocket, manifest, beacon, ping, cspreport, preflight, iframe, object, other; case-insensitive, `xmlhttprequest` maps to `xhr`); omit for all"
+            "Only apply to these resource types (lowercase Playwright spellings: document, stylesheet, image, media, font, script, texttrack, xhr, fetch, eventsource, websocket, manifest, ping, cspreport, other; case-insensitive, `xmlhttprequest` maps to `xhr`); omit for all"
           ),
         action: z.enum(["block", "mock", "modify"]),
         status: z.number().int().min(100).max(599).optional().describe("Mock response status (default 200)"),

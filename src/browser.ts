@@ -1121,10 +1121,10 @@ interface PageEntry {
   tabClosing: boolean;
   /** True while recreatePage() is swapping the page out. */
   recreating: boolean;
-  /** The old page closed while recreating was set: onPageClosed discarded
-   * the close, so recreatePage's finally replays the tab deletion when no
-   * fresh page was swapped in (otherwise the tab would point at a closed
-   * page forever). */
+  /** A tracked page closed while recreating was set: onPageClosed
+   * discarded the close, so recreatePage's finally replays the tab
+   * deletion (no swap happened, or the fresh page itself closed after
+   * swapping) — otherwise the tab would point at a closed page forever. */
   closePendingWhileRecreating: boolean;
   /** Origin (or "" for context-wide) this tab granted geolocation to via
    * emulate; undefined when it holds no such grant. */
@@ -1621,15 +1621,20 @@ class BrowserSession {
    * far longer than the gap between the two layers' verdicts on one
    * request and far shorter than a human-paced repeat. */
   private countSsrfBlock(rawUrl: string): void {
+    // Keyed by a bounded prefix, not the full URL: the map is capped at
+    // 1000 entries, but a page could otherwise pin ~1000 × a megabyte-long
+    // URL each. Two URLs sharing the prefix count once per window — the
+    // metric's exactly-once purpose is preserved approximately.
+    const key = rawUrl.slice(0, 256);
     const now = Date.now();
-    if (now - (this.countedBlocks.get(rawUrl) ?? -Infinity) < 250) return;
+    if (now - (this.countedBlocks.get(key) ?? -Infinity) < 250) return;
     if (this.countedBlocks.size >= 1000) {
-      for (const [key, at] of this.countedBlocks) {
-        if (now - at >= 250) this.countedBlocks.delete(key);
+      for (const [k, at] of this.countedBlocks) {
+        if (now - at >= 250) this.countedBlocks.delete(k);
       }
       if (this.countedBlocks.size >= 1000) this.countedBlocks.clear();
     }
-    this.countedBlocks.set(rawUrl, now);
+    this.countedBlocks.set(key, now);
     metrics.ssrfBlocks.inc();
   }
 
@@ -1689,7 +1694,35 @@ class BrowserSession {
    */
   private async guardPage(page: Page): Promise<void> {
     if (!guardEnabled()) return;
-    const cdp = await this.context.newCDPSession(page);
+    // Session creation has no timeout option (the same hazard historyStep
+    // races for the emulation session): against a stalled CDP backend the
+    // bare await would never settle — wedging session creation, new_tab,
+    // or the mutation queue behind a page recreation. Race it at the
+    // navigation budget and throw so callers close the page; a session
+    // that settles after the race is lost is detached again (its page is
+    // being closed by the caller, never put into service).
+    const creation = this.context.newCDPSession(page);
+    let sessionTimer!: ReturnType<typeof setTimeout>;
+    let cdp: CDPSession;
+    try {
+      cdp = await Promise.race([
+        creation,
+        new Promise<never>((_resolve, reject) => {
+          sessionTimer = setTimeout(
+            () => reject(new Error(`CDP session creation timed out after ${config.navTimeoutMs}ms`)),
+            config.navTimeoutMs
+          );
+        }),
+      ]);
+    } catch (err) {
+      creation.then(
+        (late) => late.detach().catch(() => {}),
+        () => {}
+      );
+      throw err;
+    } finally {
+      clearTimeout(sessionTimer);
+    }
     const mainFrameId = (await cdp.send("Page.getFrameTree", undefined, { timeout: config.navTimeoutMs })).frameTree
       .frame.id;
     cdp.on("Fetch.requestPaused", (event) => {
@@ -2156,6 +2189,11 @@ class BrowserSession {
       } catch {
         /* response can be gone after a redirect/navigation */
       }
+      // The entry may have left the log while the awaits above ran
+      // (clear_traffic / analyze_traffic reset it, or the entry cap evicted
+      // it): a pre-clear completion must not resurrect it or notify waiters
+      // with an id get_response_body would then reject as unknown.
+      if (!entry.traffic.includes(trafficEntry)) return;
       // Status (and, when the read above succeeded, headers/size) are in:
       // this is the moment a wait_for_response waiter can resolve — mark
       // the entry complete first so the scan path agrees with notify.
@@ -2264,6 +2302,7 @@ class BrowserSession {
       }
       entry.page = fresh; // from here `old` is no longer a tracked tab, so its close event is a no-op
       swapped = true;
+      entry.closePendingWhileRecreating = false; // any pending close was the old page's, now swapped out
       entry.seenHostsThisNav.clear(); // verdicts cached for the old page don't carry over
       // Invalidate NOW, before any await: an unqueued read resolving refs
       // against the fresh page must not pass the old snapshot's checks.
@@ -2286,13 +2325,34 @@ class BrowserSession {
       const preservedGeoOrigin = entry.geoGrantedOrigin;
       this.untrackGeoGrant(entry);
       if (Object.keys(entry.emulation).length > 0) {
+        // Track what actually landed (as emulate() does): a mid-apply
+        // failure must not leave entry.emulation claiming fields the fresh
+        // page never got — they would silently not be in force until the
+        // next successful emulate, and a later reset would clear the
+        // wrong subset.
+        const appliedFields = new Set<keyof EmulationState>();
         try {
-          await this.applyEmulation(entry, entry.emulation, undefined, preservedGeoOrigin);
+          await this.applyEmulation(entry, entry.emulation, (field) => appliedFields.add(field), preservedGeoOrigin);
         } catch (err) {
           logger.warn(
             { sessionId: this.id, err: redact(err) },
             "could not re-apply emulation after recreating the page"
           );
+          const subset: EmulationState = {};
+          for (const field of appliedFields) {
+            const value = entry.emulation[field];
+            if (value !== undefined) {
+              (subset as Record<string, unknown>)[field] =
+                field === "viewport" || field === "geolocation" ? { ...(value as object) } : value;
+            }
+          }
+          if (entry.emulation.geolocation !== undefined && !appliedFields.has("geolocation")) {
+            // The preserved grant was untracked above and never re-landed:
+            // release it (revoking when unused) instead of stranding the
+            // context permission for an origin nothing reports holding.
+            this.forgetGeolocationGrant(entry);
+          }
+          entry.emulation = subset;
         }
       }
       // Same for network/CPU throttling: it lives on the tab's CDP session,
@@ -2310,14 +2370,17 @@ class BrowserSession {
       this.invalidateSnapshot(entry);
     } finally {
       entry.recreating = false;
-      // The old page closed while recovery was in flight and no fresh page
-      // was swapped in (open/guard failed, above): replay the deletion
-      // onPageClosed deferred, so no tab is left pointing at a dead page.
-      // Synchronous, so no close event can interleave between clearing
-      // `recreating` and this check.
-      if (!swapped && entry.closePendingWhileRecreating) {
+      // A tracked page closed while recovery was in flight: either no fresh
+      // page was swapped in (open/guard failed; the tracked page is still
+      // `old`), or the FRESH page itself closed after the swap (during the
+      // old-page close or the override re-apply awaits, whose failures are
+      // swallowed above). Replay the deletion onPageClosed deferred either
+      // way, so no tab is left pointing at a dead page. Synchronous, so no
+      // close event can interleave between clearing `recreating` and this
+      // check; a close event arriving later takes the normal path.
+      if (entry.closePendingWhileRecreating) {
         entry.closePendingWhileRecreating = false;
-        const tabId = this.findTabIdByPage(old);
+        const tabId = this.findTabIdByPage(entry.page) ?? this.findTabIdByPage(old);
         if (tabId !== undefined && this.pages.get(tabId) === entry && entry.page.isClosed()) {
           this.pages.delete(tabId);
           if (this.activeTabId === tabId) {
@@ -2529,7 +2592,19 @@ class BrowserSession {
       if (url !== undefined) await this.navigateOn(this.tab(tabId), url, "domcontentloaded", signal);
       return { ok: true, tabId, url: page.url() };
     } catch (err) {
-      if (tabId !== undefined) this.pages.delete(tabId);
+      if (tabId !== undefined) {
+        // Mirror closeTab/onPageClosed BEFORE deleting the entry (after
+        // deletion onPageClosed early-returns and both cleanups are
+        // skipped): a concurrent emulate may have granted this tab a
+        // geolocation origin, and a waiter may be parked on it.
+        const failedEntry = this.pages.get(tabId);
+        if (failedEntry !== undefined) {
+          failedEntry.tabClosing = true;
+          this.failTrafficWaiters(failedEntry, new Error("Tab closed while waiting for a response"));
+          this.forgetGeolocationGrant(failedEntry);
+        }
+        this.pages.delete(tabId);
+      }
       if (!this.pages.has(this.activeTabId)) {
         this.activeTabId = this.pages.has(previousTabId) ? previousTabId : (this.pages.keys().next().value ?? "");
       }
@@ -3083,11 +3158,15 @@ class BrowserSession {
         if (mode === "ref") {
           // Bounded like scroll's other branches evaluated on the page:
           // evalTimeoutMs with a tab reset on timeout (a mutating call),
-          // not an unbounded Playwright wait on a wedged page.
+          // not an unbounded Playwright wait on a wedged page. The inner
+          // Playwright timeout uses the SAME budget as the outer race —
+          // with different budgets, whichever fired first silently
+          // decided between a raw Playwright timeout (page intact) and a
+          // tab reset, flipping with the NAV/EVAL timeout configuration.
           await this.racePageTimeout(
             entry,
             this.resolveRef(args.ref as string, entry, generation).scrollIntoViewIfNeeded({
-              timeout: config.navTimeoutMs,
+              timeout: config.evalTimeoutMs,
             }),
             config.evalTimeoutMs,
             "scroll",
@@ -3736,8 +3815,12 @@ class BrowserSession {
    * wait out. The abandoned promise's rejection is suppressed. */
   private async withAbort<T>(run: Promise<T>, signal: AbortSignal | undefined, what: string): Promise<T> {
     if (signal === undefined) return run;
-    if (signal.aborted) throw new Error(`Cancelled by the client (${what})`);
+    // Attach the suppression BEFORE the aborted check: callers construct
+    // `run` (starting page work) before calling us, so an already-aborted
+    // signal must not abandon it handlerless — its later rejection would
+    // surface as a spurious unhandledRejection.
     void run.catch(() => {});
+    if (signal.aborted) throw new Error(`Cancelled by the client (${what})`);
     return new Promise<T>((resolve, reject) => {
       const onAbort = (): void => reject(new Error(`Cancelled by the client (${what})`));
       signal.addEventListener("abort", onAbort, { once: true });
@@ -3855,11 +3938,35 @@ class BrowserSession {
    * would silently drop them. */
   private async emulationCdpSession(entry: PageEntry): Promise<CDPSession> {
     if (!entry.emulationCdp) {
-      const cdp = await this.context.newCDPSession(entry.page);
-      cdp.on("close", () => {
-        if (entry.emulationCdp === cdp) entry.emulationCdp = undefined;
+      // creation has no timeout option: race it at the navigation budget
+      // (mirroring historyStep) so a stalled attach cannot wedge the tab's
+      // mutation queue forever. The creation itself continues in the
+      // background and still lands on the entry when it settles (only if
+      // the tab still points at that page), so the next call reuses it —
+      // it is the tab's long-lived session and is never detached here.
+      const page = entry.page;
+      const creation = this.context.newCDPSession(page).then((cdp) => {
+        cdp.on("close", () => {
+          if (entry.emulationCdp === cdp) entry.emulationCdp = undefined;
+        });
+        if (entry.page === page) entry.emulationCdp = cdp;
+        return cdp;
       });
-      entry.emulationCdp = cdp;
+      creation.catch(() => {});
+      let sessionTimer!: ReturnType<typeof setTimeout>;
+      try {
+        return await Promise.race([
+          creation,
+          new Promise<never>((_resolve, reject) => {
+            sessionTimer = setTimeout(
+              () => reject(new Error(`CDP session creation timed out after ${config.navTimeoutMs}ms`)),
+              config.navTimeoutMs
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(sessionTimer);
+      }
     }
     return entry.emulationCdp;
   }
@@ -3943,7 +4050,8 @@ class BrowserSession {
           // Re-grant on the same origin keeps the tab's single holding;
           // a different origin releases the previous one first, so it
           // cannot strand in the counts after this tab moves on.
-          if (entry.geoGrantedOrigin !== originKey) {
+          const newlyTracked = entry.geoGrantedOrigin !== originKey;
+          if (newlyTracked) {
             this.untrackGeoGrant(entry);
             entry.geoGrantedOrigin = originKey;
             this.geoGrantCounts.set(originKey, (this.geoGrantCounts.get(originKey) ?? 0) + 1);
@@ -3953,18 +4061,14 @@ class BrowserSession {
               timeout: config.navTimeoutMs,
             });
           } catch (err) {
-            // Roll the tracking back only when the revoke can actually run
-            // (no other tab holds any grant): while others remain, the
-            // context permission stays granted but would be untracked —
-            // stranded until the last other grant releases. Keeping this
-            // tab's holding tracked lets its normal close/reset forget
-            // path revoke it.
-            let remaining = 0;
-            for (const [grantOrigin, count] of this.geoGrantCounts) {
-              remaining += count;
-              if (grantOrigin === originKey && entry.geoGrantedOrigin === originKey) remaining -= 1;
-            }
-            if (remaining <= 0) {
+            // Roll back only a holding THIS call newly tracked: untrack it
+            // (the revoke check still runs — while other tabs hold grants
+            // it clears nothing, and their final release clears the
+            // context permission then, this origin included). A failed
+            // re-grant of an already-held origin must leave the live grant
+            // and tracking intact: the previous override is still in
+            // force and the stored state still describes it.
+            if (newlyTracked) {
               this.untrackGeoGrant(entry);
               await this.clearGeolocationPermissionsIfUnusedLocked();
             }

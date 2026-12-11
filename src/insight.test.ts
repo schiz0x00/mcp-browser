@@ -479,6 +479,17 @@ test("formatRequestExport fetch and httpie: same drops and warnings in each synt
   assert.match(truncated, /^# WARNING: the captured request body was truncated/);
   assert.ok(!truncated.includes("PARTIAL-") && !truncated.includes("--data-raw"), truncated);
 
+  // A captured URL cut at MAX_URL_BYTES (truncation marker included) must
+  // never render as the snippet target: warn and substitute a placeholder
+  // in every format, like replay_request refuses it outright.
+  const markerUrl = "https://api.example/login?x=1\n[...TRUNCATED: showing 31 of 9000 bytes...]";
+  for (const format of ["curl", "fetch", "httpie"] as const) {
+    const out = formatRequestExport({ ...exportEntry, url: markerUrl, urlTruncated: true }, format);
+    assert.match(out, /WARNING: the captured URL was truncated/, `${format}: ${out}`);
+    assert.ok(!out.includes("TRUNCATED: showing"), `${format} kept the marker-laden URL: ${out}`);
+    assert.ok(out.includes("https://example.com/<url-truncated>"), `${format} placeholder: ${out}`);
+  }
+
   const bare = formatRequestExport(
     { method: "GET", url: "https://a.example/", requestHeaders: {}, postBodyTruncated: false },
     "curl"
@@ -849,6 +860,17 @@ test("auditPage: CSP first directive wins; comma-joined fields are intersecting 
   // A wildcard named by only one of two policies is narrowed by the other.
   assert.ok(!findingIds(dup("img-src *, img-src 'self'")).includes("csp-wildcard-source"));
   assert.ok(findingIds(dup("img-src *, img-src *")).includes("csp-wildcard-source"));
+  // Thousands of comma-joined directive tokens (one policy each): the
+  // wildcard scan stays correct — and linear — at that scale.
+  const many = Array.from({ length: 2000 }, (_, i) => `d${i} *`).join(", ");
+  const manyResult = dup(many);
+  const wildcards = manyResult.findings.filter((f) => f.id === "csp-wildcard-source");
+  assert.equal(wildcards.length, 100, "findings cap at 100 (every directive wildcarded in its only policy)");
+  const narrowed = dup(`${many}, d0 'self'`);
+  assert.ok(
+    !narrowed.findings.some((f) => f.id === "csp-wildcard-source" && f.evidence.directive === "d0"),
+    "a later non-wildcard policy narrows d0"
+  );
 });
 
 test("auditPage: an empty frame-ancestors directive is not clickjacking protection", () => {
