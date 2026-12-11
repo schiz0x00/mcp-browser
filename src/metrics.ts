@@ -1,10 +1,8 @@
-// Hand-rolled Prometheus text-format metrics. 6 counters + 1 histogram, per
-// P5 spec. No prom-client dep — the format is ~40 LOC to emit and prom-client
-// earns its keep at 50+ metrics or when you need push-gateway. Not here.
-//
-// ponytail: process-wide state, single scrape endpoint. Upgrade path if we
-// ever need labels beyond the two below or a push gateway: swap in prom-client
-// and delete this file — the interface (inc*, observe*, render) is small.
+// Hand-rolled Prometheus text-format metrics: a handful of counters, one
+// gauge and one histogram. The exposition format is small enough that a
+// metrics library would be more dependency than code saved; if this ever
+// needs many more series or a push gateway, swap in prom-client — the
+// interface used by the rest of the code (inc, set, observe, render) is tiny.
 
 type LabelPairs = Record<string, string>;
 
@@ -65,15 +63,10 @@ const HIST_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 3
 class Histogram {
   readonly name: string;
   readonly help: string;
-  readonly labelNames: string[];
-  private readonly series = new Map<
-    string,
-    { labels: LabelPairs; counts: number[]; sum: number; total: number }
-  >();
-  constructor(name: string, help: string, labelNames: string[] = []) {
+  private readonly series = new Map<string, { labels: LabelPairs; counts: number[]; sum: number; total: number }>();
+  constructor(name: string, help: string) {
     this.name = name;
     this.help = help;
-    this.labelNames = labelNames;
   }
   observe(labels: LabelPairs, value: number): void {
     const key = labelKey(labels);
@@ -106,23 +99,26 @@ class Histogram {
   }
 }
 
-// Per P5 spec.
 export const toolCalls = new Counter("mcp_tool_calls_total", "MCP tool invocations, labeled by tool and status");
+export const resourceReads = new Counter(
+  "mcp_resource_reads_total",
+  "MCP resource reads, labeled by resource and status"
+);
 export const ssrfBlocks = new Counter("mcp_ssrf_blocks_total", "Requests blocked by the SSRF guard");
 export const rateLimitHits = new Counter("mcp_rate_limit_hits_total", "Requests rejected by the rate limiter");
-export const browserReconnects = new Counter("mcp_browser_reconnects_total", "CDP reconnect attempts");
+export const browserReconnects = new Counter(
+  "mcp_browser_reconnects_total",
+  "CDP connection attempts, the initial one included"
+);
 export const downloadBytes = new Counter("mcp_download_bytes_total", "Total bytes returned by download_file");
 export const sessionsActive = new Gauge("mcp_sessions_active", "Current live MCP sessions");
-export const toolDurationSeconds = new Histogram(
-  "mcp_tool_duration_seconds",
-  "MCP tool call latency in seconds",
-  ["tool"]
-);
+export const toolDurationSeconds = new Histogram("mcp_tool_duration_seconds", "MCP tool call latency in seconds");
 
 export function render(): string {
   return (
     [
       toolCalls,
+      resourceReads,
       ssrfBlocks,
       rateLimitHits,
       browserReconnects,
