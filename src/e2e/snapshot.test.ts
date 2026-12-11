@@ -1,4 +1,4 @@
-// Real end-to-end run of the P3 ref-driven tools: snapshot -> ref -> mutate
+// Real end-to-end run of the ref-driven tools: snapshot -> ref -> mutate
 // -> re-snapshot, against the same real-Chromium + local-fixture harness
 // navigate.test.ts uses. See harness.ts's module comment for why "../server"
 // isn't a top-level import here either (same startHarness() call does it).
@@ -28,6 +28,7 @@ function findRef(snapshotText: string, label: string): string {
 
 test("mcp-browser e2e: accessibility snapshot + ref-driven interaction", async (t) => {
   const harness = await startHarness();
+  t.after(() => harness.teardown());
   const driver = await connect({ url: harness.mcpUrl, apiKey: harness.apiKey });
   t.after(async () => {
     await driver.close().catch(() => {});
@@ -86,7 +87,10 @@ test("mcp-browser e2e: accessibility snapshot + ref-driven interaction", async (
     const result = await driver.callTool("console_log", {});
     const events = JSON.parse(result.content[0]?.text ?? "[]") as Array<{ type: string; text: string }>;
     const found = events.find((e) => e.text === FIXTURE_CONSOLE_MARKER);
-    assert.ok(found, `expected a console event with text ${JSON.stringify(FIXTURE_CONSOLE_MARKER)}, got: ${JSON.stringify(events)}`);
+    assert.ok(
+      found,
+      `expected a console event with text ${JSON.stringify(FIXTURE_CONSOLE_MARKER)}, got: ${JSON.stringify(events)}`
+    );
     assert.equal(found?.type, "log");
   });
 });

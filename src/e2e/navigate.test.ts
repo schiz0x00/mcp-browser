@@ -1,6 +1,5 @@
 // Real end-to-end run: real Chromium (via harness.ts), the actual
-// mcp-browser HTTP app in-process, driven as a real MCP client. First
-// honest answer to the README's "This has never been run end-to-end."
+// mcp-browser HTTP app in-process, driven as a real MCP client.
 //
 // One shared harness + one shared MCP session across all four cases below
 // (booting Chromium and the app is the expensive part) — but each case that
@@ -10,10 +9,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startHarness, FIXTURE_MARKER } from "./harness";
-import { connect } from "./mcp-client";
+import { connect, pngSize } from "./mcp-client";
 
 test("mcp-browser e2e: real Chromium + local fixture", async (t) => {
   const harness = await startHarness();
+  t.after(() => harness.teardown());
   const driver = await connect({ url: harness.mcpUrl, apiKey: harness.apiKey });
   t.after(async () => {
     await driver.close().catch(() => {});
@@ -45,10 +45,23 @@ test("mcp-browser e2e: real Chromium + local fixture", async (t) => {
     assert.ok(html.includes(FIXTURE_MARKER), `expected fixture marker in HTML, got: ${html.slice(0, 200)}`);
   });
 
-  await t.test("screenshot returns a base64-encoded PNG", async () => {
+  await t.test("screenshot returns a PNG of the viewport; jpeg and clip are honored", async () => {
+    await driver.callTool("navigate", { url: harness.fixtureUrl });
     const result = await driver.callTool("screenshot", {});
-    const data = result.content[0]?.data ?? "";
     assert.equal(result.content[0]?.mimeType, "image/png");
-    assert.ok(data.startsWith("iVBOR"), "expected PNG magic bytes (base64 'iVBOR' prefix)");
+    const viewport = pngSize(result.content[0]?.data ?? "");
+    assert.deepEqual(viewport, { width: 1280, height: 720 }); // Playwright's default viewport
+
+    const clipped = await driver.callTool("screenshot", { clip: { x: 0, y: 0, width: 120, height: 60 } });
+    assert.deepEqual(pngSize(clipped.content[0]?.data ?? ""), { width: 120, height: 60 });
+
+    const jpeg = await driver.callTool("screenshot", { format: "jpeg", quality: 50 });
+    assert.equal(jpeg.content[0]?.mimeType, "image/jpeg");
+    assert.equal(
+      Buffer.from(jpeg.content[0]?.data ?? "", "base64")
+        .subarray(0, 2)
+        .toString("hex"),
+      "ffd8"
+    );
   });
 });

@@ -1,4 +1,4 @@
-// Real end-to-end run of the P4 multi-tab tools: new_tab/list_tabs/
+// Real end-to-end run of the multi-tab tools: new_tab/list_tabs/
 // switch_tab/close_tab, per-tab traffic/console isolation, and the
 // screenshot fullPage extension — against the same real-Chromium +
 // local-fixture harness navigate.test.ts/snapshot.test.ts use. See
@@ -14,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startHarness, getFreePort, FIXTURE_CONSOLE_MARKER } from "./harness";
-import { connect } from "./mcp-client";
+import { connect, eventually, pngSize } from "./mcp-client";
 
 interface TabInfo {
   tabId: string;
@@ -44,7 +44,7 @@ async function startTallPageServer(): Promise<{ url: string; close: () => Promis
   const server = createServer((_req, res) => {
     res.setHeader("content-type", "text/html");
     res.end(
-      `<!doctype html><html><body style="margin:0">${"<p style=\"height:400px;margin:0\">tall</p>".repeat(
+      `<!doctype html><html><body style="margin:0">${'<p style="height:400px;margin:0">tall</p>'.repeat(
         10
       )}</body></html>`
     );
@@ -61,6 +61,7 @@ async function startTallPageServer(): Promise<{ url: string; close: () => Promis
 
 test("mcp-browser e2e: multi-tab", async (t) => {
   const harness = await startHarness();
+  t.after(() => harness.teardown());
   const driver = await connect({ url: harness.mcpUrl, apiKey: harness.apiKey });
   t.after(async () => {
     await driver.close().catch(() => {});
@@ -108,6 +109,18 @@ test("mcp-browser e2e: multi-tab", async (t) => {
     assert.match(String((threw as Error).message), /last remaining tab/i);
   });
 
+  await t.test("switch_tab and close_tab reject an unknown tabId and change nothing", async () => {
+    const before = await driver.callJson<TabInfo[]>("list_tabs");
+    assert.match(await driver.callExpectingError("switch_tab", { tabId: "no-such-tab" }), /Unknown tabId/);
+    assert.match(await driver.callExpectingError("close_tab", { tabId: "no-such-tab" }), /Unknown tabId/);
+    const after = await driver.callJson<TabInfo[]>("list_tabs");
+    assert.deepEqual(
+      after.map((tab) => ({ tabId: tab.tabId, active: tab.active })),
+      before.map((tab) => ({ tabId: tab.tabId, active: tab.active })),
+      "tab count and active tab are unchanged after unknown-tabId switch/close"
+    );
+  });
+
   await t.test("traffic and console are isolated per tab", async () => {
     const solo = await trimToOneTab(driver);
     const tabA = solo[0].tabId;
@@ -120,19 +133,22 @@ test("mcp-browser e2e: multi-tab", async (t) => {
 
     const trafficA = JSON.parse((await driver.callTool("get_traffic", { tabId: tabA })).content[0]?.text ?? "{}");
     const trafficB = JSON.parse((await driver.callTool("get_traffic", { tabId: tabB })).content[0]?.text ?? "{}");
-    assert.ok(trafficA.totalRequests > 0, `expected tab A to have traffic from its navigation, got ${trafficA.totalRequests}`);
+    assert.ok(
+      trafficA.totalRequests > 0,
+      `expected tab A to have traffic from its navigation, got ${trafficA.totalRequests}`
+    );
     assert.equal(
       trafficB.totalRequests,
       0,
       `expected tab B (never navigated) to have no traffic, got ${trafficB.totalRequests}`
     );
 
-    const consoleA = JSON.parse(
-      (await driver.callTool("console_log", { tabId: tabA })).content[0]?.text ?? "[]"
-    ) as { text: string }[];
-    const consoleB = JSON.parse(
-      (await driver.callTool("console_log", { tabId: tabB })).content[0]?.text ?? "[]"
-    ) as { text: string }[];
+    const consoleA = JSON.parse((await driver.callTool("console_log", { tabId: tabA })).content[0]?.text ?? "[]") as {
+      text: string;
+    }[];
+    const consoleB = JSON.parse((await driver.callTool("console_log", { tabId: tabB })).content[0]?.text ?? "[]") as {
+      text: string;
+    }[];
     assert.ok(
       consoleA.some((e) => e.text === FIXTURE_CONSOLE_MARKER),
       `expected tab A's console to include the fixture marker, got ${JSON.stringify(consoleA)}`
@@ -146,7 +162,89 @@ test("mcp-browser e2e: multi-tab", async (t) => {
     await driver.callTool("close_tab", { tabId: tabB }); // leave a clean single-tab state behind
   });
 
-  await t.test("screenshot fullPage returns a larger PNG than the default viewport screenshot", async () => {
+  await t.test("tabId routing: insight and download tools act on the named tab, not the active one", async () => {
+    const solo = await trimToOneTab(driver);
+    const tabA = solo[0].tabId;
+
+    // Tab B loads the api-data page (fetches /api/item + /binary); tab A
+    // becomes active again with a different page, so every call below
+    // proves its tabId routed to B rather than silently using A.
+    const tabB = (
+      await driver.callJson<{ tabId: string }>("new_tab", {
+        url: `${harness.fixtureUrl}api-data`,
+        waitUntil: "load",
+      })
+    ).tabId;
+    const entry = await eventually(async () => {
+      const traffic = await driver.callJson<{ requests: { id: number; url: string }[] }>("get_traffic", {
+        tabId: tabB,
+        urlContains: "/api/item",
+      });
+      return traffic.requests[0];
+    }, "tab B's /api/item traffic entry");
+    await driver.callTool("switch_tab", { tabId: tabA });
+    await driver.callTool("navigate", { url: harness.fixtureUrl });
+
+    const body = await driver.callJson<{ status: number; mimeType: string }>("get_response_body", {
+      id: entry.id,
+      tabId: tabB,
+    });
+    assert.equal(body.status, 200);
+    assert.match(body.mimeType, /application\/json/);
+
+    const discovered = await driver.callJson<{ endpoints: { pathTemplate: string }[] }>("discover_api", {
+      tabId: tabB,
+    });
+    assert.ok(
+      discovered.endpoints.some((e) => e.pathTemplate.includes("/api/item")),
+      JSON.stringify(discovered)
+    );
+
+    const har = await driver.callJson<{ log: { entries: { request: { url: string } }[] } }>("export_har", {
+      tabId: tabB,
+    });
+    assert.ok(
+      har.log.entries.some((e) => e.request.url.includes("/api/item")),
+      "tab B's traffic exported"
+    );
+
+    const snippet = await driver.callTool("export_request", { id: entry.id, tabId: tabB, format: "curl" });
+    assert.ok((snippet.content[0]?.text ?? "").includes("/api/item"), "tab B's request exported");
+
+    const replayed = await driver.callJson<{ status: number }>("replay_request", { id: entry.id, tabId: tabB });
+    assert.equal(replayed.status, 200, "replayed in tab B's page context");
+
+    const audit = await driver.callJson<{ url: string }>("audit_page", { tabId: tabB });
+    assert.ok(audit.url.includes("api-data"), `audit read tab B: ${audit.url}`);
+
+    const perf = await driver.callJson<{ url: string }>("performance_metrics", { tabId: tabB });
+    assert.ok(perf.url.includes("api-data"), `performance read tab B: ${perf.url}`);
+
+    // Download on B, then read it back by tabId while A is active.
+    await driver.callTool("switch_tab", { tabId: tabB });
+    await driver.callTool("navigate", { url: `${harness.fixtureUrl}download` });
+    await driver.callTool("click", { selector: "#dl" });
+    const downloaded = await driver.callJson<{ filename: string; contentBase64: string }>("download_file", {
+      tabId: tabB,
+    });
+    await driver.callTool("switch_tab", { tabId: tabA });
+    const reread = await driver.callJson<{ filename: string; contentBase64: string }>("download_file", {
+      tabId: tabB,
+    });
+    assert.equal(reread.filename, downloaded.filename);
+    assert.equal(reread.contentBase64, downloaded.contentBase64);
+
+    // clear_traffic on B leaves A's log untouched.
+    await driver.callJson("clear_traffic", { tabId: tabB });
+    const trafficB = await driver.callJson<{ totalRequests: number }>("get_traffic", { tabId: tabB });
+    const trafficA = await driver.callJson<{ totalRequests: number }>("get_traffic", { tabId: tabA });
+    assert.equal(trafficB.totalRequests, 0);
+    assert.ok(trafficA.totalRequests > 0, "tab A's log survives tab B's clear");
+
+    await driver.callTool("close_tab", { tabId: tabB });
+  });
+
+  await t.test("screenshot fullPage captures the whole scroll height, not just the viewport", async () => {
     const tall = await startTallPageServer();
     try {
       await driver.callTool("navigate", { url: tall.url });
@@ -155,12 +253,12 @@ test("mcp-browser e2e: multi-tab", async (t) => {
       assert.equal(small.content[0]?.mimeType, "image/png");
       assert.equal(full.content[0]?.mimeType, "image/png");
 
-      const smallBytes = Buffer.from(small.content[0]?.data ?? "", "base64").length;
-      const fullBytes = Buffer.from(full.content[0]?.data ?? "", "base64").length;
-      assert.ok(
-        fullBytes > smallBytes,
-        `expected fullPage screenshot (${fullBytes}b) to be larger than the viewport screenshot (${smallBytes}b)`
-      );
+      const viewport = pngSize(small.content[0]?.data ?? "");
+      const page = pngSize(full.content[0]?.data ?? "");
+      assert.equal(page.width, viewport.width);
+      // The page is ten 400px rows: far taller than any viewport.
+      assert.equal(page.height, 4000);
+      assert.ok(viewport.height < page.height, JSON.stringify({ viewport, page }));
     } finally {
       await tall.close();
     }

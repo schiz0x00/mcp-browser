@@ -1,4 +1,4 @@
-// Stealth-backend E2E placeholder (P2). Unlike navigate.test.ts, this does
+// Stealth-backend E2E placeholder. Unlike navigate.test.ts, this does
 // NOT launch a local Chromium via harness.ts: the entire point is exercising
 // a REAL stealth CDP backend (the CloakBrowser docker image) against a live
 // fingerprinting target, which only means something against that real
@@ -49,8 +49,28 @@ test("stealth E2E gated by RUN_STEALTH_E2E=1", { skip: !RUN }, async (t) => {
   t.after(() => driver.close().catch(() => {}));
 
   await driver.callTool("navigate", { url: targetUrl });
+  // Wait for the target's own checks to render, then judge the RENDERED
+  // per-check rows — merely getting non-empty HTML would also pass for a
+  // vanilla Chromium, a bot wall, or an error page, which is exactly the
+  // failure this manual gate exists to detect.
+  await driver.callTool("wait_for_text", { text: "webdriver", timeoutMs: 15000 });
   const result = await driver.callTool("get_html", {});
   const html = result.content[0]?.text ?? "";
   assert.ok(html.length > 0, "expected non-empty HTML from stealth target");
   assert.match(html, /<html/i);
+  const text = (await driver.callTool("extract_text", {})).content[0]?.text ?? "";
+  const lowered = text.toLowerCase();
+  for (const label of ["webdriver", "chrome", "permissions", "plugins", "languages", "vendor"]) {
+    assert.ok(lowered.includes(label), `fingerprint row ${label} should be rendered: ${text.slice(0, 400)}`);
+  }
+  assert.ok(
+    !/webdriver.{0,60}present/i.test(text),
+    "webdriver check must not report the automation flag present on a stealth backend"
+  );
+  assert.ok(
+    !/just a moment|attention required|checking your browser|this site can'?t be reached|page not found/i.test(
+      `${html} ${text}`
+    ),
+    "the target must not be a bot wall or error page"
+  );
 });
