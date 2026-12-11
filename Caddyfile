@@ -4,25 +4,46 @@
 }
 
 # Public domain — set DOMAIN in .env. Caddy auto-provisions HTTPS for it.
+#
+# Every route is a `handle` block: those are mutually exclusive and tried in
+# the order written, so the /metrics block below wins over the proxies. (A
+# bare `respond` would not: Caddy orders it after `handle`.)
 {$DOMAIN} {
-	# MCP endpoint A: Obscura (generic headless browser)
+	# The app's /metrics is unauthenticated and meant for a scraper on the
+	# internal network — never for the public internet. Case-insensitive
+	# (path_regexp with (?i)): the app routes /METRICS too (Express
+	# routing is case-insensitive), so a plain `path` matcher would let
+	# /mcp-a/METRICS through to the app.
+	@metrics path_regexp (?i)^/mcp-[ab]/metrics.*$
+	handle @metrics {
+		respond 404
+	}
+
+	# MCP endpoint A: Obscura (generic headless browser).
+	# Clients connect to https://{$DOMAIN}/mcp-a/mcp
 	handle_path /mcp-a/* {
-		# handle_path already strips the /mcp-a prefix before proxying.
+		# handle_path strips the /mcp-a prefix before proxying.
 		reverse_proxy mcp-browser:{$MCP_A_PORT:3000} {
 			# Overwrite (not append) so a client-supplied X-Forwarded-For can't
 			# spoof the app's rate limiter — the value forwarded is always the
-			# real connecting peer's IP. Requires TRUST_PROXY=true in the app.
+			# real connecting peer's IP. Pairs with TRUST_PROXY=true in the app.
 			header_up X-Forwarded-For {http.request.remote.host}
+			# MCP responses are event streams: never buffer them.
+			flush_interval -1
 		}
 	}
 
-	# MCP endpoint B: CloakBrowser (stealth / anti-detection)
+	# MCP endpoint B: CloakBrowser (stealth / anti-detection).
+	# Clients connect to https://{$DOMAIN}/mcp-b/mcp
 	handle_path /mcp-b/* {
 		reverse_proxy mcp-cloak:{$MCP_B_PORT:3001} {
 			header_up X-Forwarded-For {http.request.remote.host}
+			flush_interval -1
 		}
 	}
 
-	# Fallback 404
-	error 404
+	# Everything else
+	handle {
+		respond 404
+	}
 }

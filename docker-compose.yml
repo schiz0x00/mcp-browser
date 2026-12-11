@@ -28,7 +28,11 @@ services:
     healthcheck:
       # Assumes a standard Chrome DevTools Protocol /json/version endpoint;
       # adjust path if this image doesn't expose it.
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9222/json/version >/dev/null 2>&1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:9222/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9222/json/version >/dev/null 2>&1",
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -57,7 +61,11 @@ services:
           cpus: "1.0"
           memory: 1g
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9223/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9223/json/version >/dev/null 2>&1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:9223/json/version >/dev/null 2>&1 || curl -sf http://127.0.0.1:9223/json/version >/dev/null 2>&1",
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -66,6 +74,9 @@ services:
 
   mcp-browser:
     build: .
+    # Docker's default 10s SIGTERM grace equals the app's SHUTDOWN_TIMEOUT_MS
+    # force-exit; 20s lets graceful browser-close/OTel-flush finish first.
+    stop_grace_period: 20s
     depends_on:
       obscura:
         condition: service_healthy
@@ -77,12 +88,23 @@ services:
       - CDP_URL=ws://obscura:9222
       - PORT=${MCP_A_PORT:-3000}
       - API_KEY=${API_KEY:?set API_KEY in .env}
+      # Caddy overwrites X-Forwarded-For with the real peer address; without
+      # this every client would share Caddy's IP as its rate-limit bucket.
+      - TRUST_PROXY=true
+      # Profiles live on the named volume below (the service is read-only,
+      # so a PROFILE_DIR from .env alone would fail with EROFS). This
+      # overrides any PROFILE_DIR in env_file.
+      - PROFILE_DIR=/var/lib/mcp-browser/profiles
+    volumes:
+      - mcp_profiles:/var/lib/mcp-browser/profiles
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     read_only: true
+    # Page-triggered downloads land here, and tmpfs is RAM: cap it so a huge
+    # download fails instead of eating the container's memory limit.
     tmpfs:
-      - /tmp
+      - /tmp:size=128m
     deploy:
       resources:
         limits:
@@ -92,6 +114,8 @@ services:
 
   mcp-cloak:
     build: .
+    # See mcp-browser: 20s grace vs the app's 10s SHUTDOWN_TIMEOUT_MS.
+    stop_grace_period: 20s
     depends_on:
       cloakbrowser:
         condition: service_healthy
@@ -104,12 +128,19 @@ services:
       - CDP_URL=ws://cloakbrowser:9223
       - PORT=${MCP_B_PORT:-3001}
       - API_KEY=${API_KEY:?set API_KEY in .env}
+      - TRUST_PROXY=true
+      # See mcp-browser: profiles on a (separate) named volume, read-only FS.
+      - PROFILE_DIR=/var/lib/mcp-browser/profiles
+    volumes:
+      - mcp_cloak_profiles:/var/lib/mcp-browser/profiles
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     read_only: true
+    # Page-triggered downloads land here, and tmpfs is RAM: cap it so a huge
+    # download fails instead of eating the container's memory limit.
     tmpfs:
-      - /tmp
+      - /tmp:size=128m
     deploy:
       resources:
         limits:
@@ -157,3 +188,5 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  mcp_profiles:
+  mcp_cloak_profiles:
