@@ -1,0 +1,28 @@
+# Example --config file:  mcp-browser --config config.yaml
+#
+# A flat map of the same variable names .env.example documents. Values in
+# the environment win; this file only fills in what the environment leaves
+# unset (an empty environment value counts as unset). A key that is not a
+# known variable is an error, so a typo cannot silently leave a setting off.
+
+PORT: 3000
+CDP_URL: http://127.0.0.1:9222
+LOG_LEVEL: info
+
+# Keep the secret out of this file where you can: set API_KEY in the
+# environment instead.
+# API_KEY: "at-least-32-random-characters-here"
+
+# Restrict the browser to these hosts and their subdomains.
+URL_ALLOWLIST: "example.com,example.org"
+
+ALLOW_EVALUATE: false
+ALLOW_COOKIES: false
+# Persisted profiles (save_profile/load_profile/...) also need
+# ALLOW_COOKIES=true and a directory to keep credential files in:
+# PROFILE_DIR: /var/lib/mcp-browser/profiles
+# MAX_PROFILES: 50
+# MAX_PROFILE_BYTES: 2097152
+MAX_SESSION_LOG_ENTRIES: 500
+MAX_TABS: 10
+NAV_TIMEOUT_MS: 30000

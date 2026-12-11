@@ -13,17 +13,27 @@ no code changes on either end.
 
 ## Installation
 
-Nothing to install ahead of time; `npx` fetches it on demand. Confirm it
-resolves:
+Nothing to install ahead of time; `npx` fetches it on demand. **Pin an
+exact version** (`mcp-remote@<x.y.z>` — replace with a vetted release):
+unpinned, `npx` executes whatever the latest release is with your
+privileges on every client start. Confirm a pinned version resolves:
 
 ```bash
-npx -y mcp-remote --version
+npx -y mcp-remote@<x.y.z> --version
 ```
+
+> [!WARNING]
+> The `--header "x-api-key:..."` form below puts your real API key in
+> the bridge process's argument list, readable by any local user via
+> `ps` (or `/proc/<pid>/cmdline`) while it runs. Prefer a secret
+> mechanism your host supports (an env var expanded by the host, a
+> credential file) over argv where possible; on a single-user machine
+> the argv form is the accepted trade-off of this bridge.
 
 ## Bridging to this project
 
 ```bash
-npx -y mcp-remote https://mcp.example.com/mcp-a/mcp --header "x-api-key:YOUR_KEY_HERE"
+npx -y mcp-remote@<x.y.z> https://mcp.example.com/mcp-a/mcp --header "x-api-key:YOUR_KEY_HERE"
 ```
 
 Swap `mcp-a` for `mcp-b` to bridge to the other backend. Replace
@@ -50,7 +60,7 @@ as a regular local server entry:
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote",
+        "mcp-remote@<x.y.z>",
         "https://mcp.example.com/mcp-a/mcp",
         "--header",
         "x-api-key:YOUR_KEY_HERE"

@@ -6,10 +6,10 @@
       "headers": { "x-api-key": "YOUR_KEY_HERE" }
     },
     "browser-a-stdio": {
-      "_comment": "stdio mode (P6): requires a local Chrome started with --remote-debugging-port=9222",
+      "_comment": "stdio mode: requires a local Chrome started with --remote-debugging-port=9222",
       "command": "npx",
-      "args": ["-y", "mcp-browser", "--stdio"],
-      "env": { "CDP_URL": "ws://127.0.0.1:9222" }
+      "args": ["-y", "mcp-browser@<x.y.z>", "--stdio"],
+      "env": { "CDP_URL": "http://127.0.0.1:9222" }
     }
   }
 }
