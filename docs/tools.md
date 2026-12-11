@@ -441,7 +441,12 @@ the URL a request starts with: redirect hops are not re-matched against
 rules (Playwright never routes them), so a `block`/`mock` rule does not
 dispose of a hop that is only reached via redirect — an allowed hop
 proceeds, and a guard-blocked hop is failed by the guard. For WebSockets only `block` applies (the newest matching
-block rule closes the connection); `mock`/`modify` do not.
+block rule closes the connection); `mock`/`modify` do not. WebSocket
+`block` rules are applied by the guard's WebSocket route, so they take
+effect only while the SSRF guard is active and `SSRF_GUARD_WEBSOCKETS` is
+on (both defaults); with either off, a WebSocket `block` rule never fires.
+Neither the guard nor a rule sees a WebSocket opened from inside a Web
+Worker (see the threat model's known gaps).
 
 Rules matching the document navigation itself are allowed for `block`
 and `mock`. Note what a mocked document means: its scripts run under
@@ -1277,7 +1282,7 @@ Return shape (`BrowserSession.queryElements` in `src/browser.ts`):
 Per element: `index` is the position in the full match list; `tag` is the
 lower-cased tag name; `text` is the element's `innerText` with whitespace
 normalized to single spaces, capped at 500 characters (once a page-wide
-200000-char `innerText` budget is exhausted, later elements fall back to
+200000-node visit budget is exhausted, later elements fall back to
 a bounded rendered-text walk that likewise skips `display: none` /
 `visibility: hidden` text); `visible` is false
 for `display: none` / `visibility: hidden` / no layout boxes;
@@ -2192,7 +2197,7 @@ The console buffer is per-tab, bounded by `MAX_CONSOLE_EVENTS`
 (default 500, oldest dropped). Each event's text is truncated to 8192 bytes
 on capture. Return shape: `ConsoleEvent[]` where each entry is
 `{ id, type, text, ts }`. `type` is one of `console`'s subtypes (`log`,
-`warn`, `error`, `debug`, `info`, …) or `pageerror` for uncaught
+`warning`, `error`, `debug`, `info`, …) or `pageerror` for uncaught
 exceptions. If the result would exceed `MAX_RESPONSE_BYTES` (default
 1048576 bytes), the oldest events are dropped (the newest events are kept).
 

@@ -11,7 +11,7 @@ LOG_LEVEL: info
 
 # Keep the secret out of this file where you can: set API_KEY in the
 # environment instead.
-# API_KEY: "at-least-32-random-characters-here"
+# API_KEY: "replace-with-32+-random"
 
 # Restrict the browser to these hosts and their subdomains.
 URL_ALLOWLIST: "example.com,example.org"

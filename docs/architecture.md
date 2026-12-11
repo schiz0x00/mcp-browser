@@ -516,7 +516,7 @@ still connects, through that fallback.
 - `src/redact.ts` — strips credentials from URLs and sensitive header
   fields from anything about to be logged or printed.
 - `src/logger.ts` — the pino logger, per-request bindings, and the stderr
-  destination used in stdio mode.
+  destination used in both transports (stdio needs stdout for the protocol).
 - `src/metrics.ts` — process-wide counters, gauge, and histogram rendered
   as Prometheus text.
 - `src/otel.ts` — optional OpenTelemetry tracing, enabled only when its
