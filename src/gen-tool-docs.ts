@@ -1,27 +1,24 @@
-// Dump every registered MCP tool (name/title/description + Zod input keys)
-// as Markdown, so `docs/tools.md` can stay in sync with the actual schemas
-// in `src/server.ts`. Intended usage:
+// Dump every registered MCP tool (name/title/description + input schema) as
+// Markdown, so the hand-written `docs/tools.md` can be checked against the
+// actual schemas in `src/tools.ts`:
 //
-//   pnpm run build
-//   node dist/gen-tool-docs.js > docs/tools.generated.md
+//   pnpm run gen:tool-docs      # rewrites docs/tools.generated.md
 //
-// Emits a *sibling* file (`tools.generated.md`), not `tools.md` itself —
-// the hand-written doc has extra narrative that a schema dump can't
-// reconstruct; use the generated file as a checklist when hand-editing.
+// CI regenerates the file and fails if it differs from what is committed.
 //
-// ponytail: monkey-patches McpServer.prototype.registerTool to capture. If
-// the SDK ever renames that method the shim breaks loud (undefined function
-// call in buildServer), which is the failure mode we want.
+// Captures by wrapping McpServer.prototype.registerTool. If the SDK ever
+// renames that method this fails loudly, which is the failure mode we want.
 
-// Populate the env config.ts insists on BEFORE anything imports it — set the
-// two lethal-trifecta gates so buildServer registers evaluate/set_cookies/…
-// too, giving a complete inventory. API_KEY must clear the ≥32-char check.
+// Populate the env config.ts insists on BEFORE anything imports it, with
+// both tool gates on (and PROFILE_DIR set, for the profile tools) so the
+// inventory is complete.
 process.env.API_KEY = "gen-tool-docs-dummy-key-do-not-use-in-prod-0000";
 process.env.ALLOW_EVALUATE = "true";
 process.env.ALLOW_COOKIES = "true";
+process.env.PROFILE_DIR = "/tmp/mcp-browser-gen-tool-docs-profiles";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ZodType, ZodOptional, ZodString, ZodNumber, ZodBoolean, ZodEnum, ZodArray, ZodObject } from "zod";
+import { z } from "zod";
 
 interface Captured {
   name: string;
@@ -51,31 +48,75 @@ McpServer.prototype.registerTool = function patched(
   return orig.call(this, name, toolConfig, handler);
 } as typeof McpServer.prototype.registerTool;
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { buildServer } = require("./server") as typeof import("./server");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { buildServer } = require("./tools") as typeof import("./tools");
 buildServer("gen-tool-docs");
 
-function describeType(schema: unknown): string {
-  if (!(schema instanceof ZodType)) return "unknown";
-  let inner = schema;
-  let optionalTag = "";
-  if (inner instanceof ZodOptional) {
-    optionalTag = "?";
-    inner = inner.unwrap();
-  }
+interface JsonSchema {
+  type?: string;
+  enum?: unknown[];
+  const?: unknown;
+  items?: JsonSchema;
+  description?: string;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  additionalProperties?: boolean | JsonSchema;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  allOf?: JsonSchema[];
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  pattern?: string;
+  format?: string;
+}
+
+/**
+ * Render a JSON schema compactly but completely enough that ANY schema
+ * change alters the generated file (the CI freshness check is the only
+ * drift detector): nested object/record/array/union shapes recurse, and
+ * every constraint (length, range, pattern, format) is spelled out, so
+ * tightening a bound like a field's maxLength cannot pass unnoticed.
+ */
+function describeType(schema: JsonSchema): string {
+  if (schema.enum) return schema.enum.map((o) => JSON.stringify(o)).join(" | ");
+  if (schema.const !== undefined) return JSON.stringify(schema.const);
+  const union = schema.anyOf ?? schema.oneOf;
+  if (union) return [...new Set(union.map(describeType))].join(" | ");
+  if (schema.allOf) return schema.allOf.map(describeType).join(" & ");
   let base: string;
-  if (inner instanceof ZodString) base = "string";
-  else if (inner instanceof ZodNumber) base = "number";
-  else if (inner instanceof ZodBoolean) base = "boolean";
-  else if (inner instanceof ZodEnum) base = (inner.options as string[]).map((o) => `"${o}"`).join(" | ");
-  else if (inner instanceof ZodArray) base = `${describeType(inner.element)}[]`;
-  else if (inner instanceof ZodObject) base = "object";
-  else base = inner.constructor.name.replace(/^Zod/, "").toLowerCase();
-  return base + optionalTag;
+  if (schema.type === "array") {
+    base = `${describeType(schema.items ?? {})}[]`;
+  } else if (schema.type === "integer" || schema.type === "number") {
+    base = "number";
+  } else if (schema.type === "object" || schema.properties !== undefined || schema.additionalProperties !== undefined) {
+    if (schema.properties !== undefined && Object.keys(schema.properties).length > 0) {
+      const required = new Set(schema.required ?? []);
+      const fields = Object.entries(schema.properties).map(
+        ([key, prop]) => `${key}${required.has(key) ? "" : "?"}: ${describeType(prop)}`
+      );
+      base = `{${fields.join(", ")}}`;
+    } else if (schema.additionalProperties !== undefined && typeof schema.additionalProperties === "object") {
+      base = `Record<string, ${describeType(schema.additionalProperties)}>`;
+    } else {
+      base = "Record<string, unknown>";
+    }
+  } else {
+    base = schema.type ?? "unknown";
+  }
+  const constraints: string[] = [];
+  if (schema.minLength !== undefined) constraints.push(`minLength=${schema.minLength}`);
+  if (schema.maxLength !== undefined) constraints.push(`maxLength=${schema.maxLength}`);
+  if (schema.minimum !== undefined) constraints.push(`minimum=${schema.minimum}`);
+  if (schema.maximum !== undefined) constraints.push(`maximum=${schema.maximum}`);
+  if (schema.pattern !== undefined) constraints.push(`pattern=${schema.pattern}`);
+  if (schema.format !== undefined) constraints.push(`format=${schema.format}`);
+  return constraints.length > 0 ? `${base} [${constraints.join(", ")}]` : base;
 }
 
 const lines: string[] = [
-  "<!-- GENERATED by src/gen-tool-docs.ts — do not edit by hand; edit the source in src/server.ts and regenerate. -->",
+  "<!-- GENERATED by src/gen-tool-docs.ts — do not edit by hand; edit the source in src/tools.ts and run `pnpm run gen:tool-docs`. -->",
   "# MCP tools (generated)",
   "",
   `Total: ${captured.length} tools.`,
@@ -86,19 +127,20 @@ for (const t of captured) {
   lines.push(`## \`${t.name}\``);
   if (t.title) lines.push(`**${t.title}**`);
   if (t.description) lines.push("", t.description);
-  const schema = t.inputSchema ?? {};
-  const keys = Object.keys(schema);
+  const schema = z.toJSONSchema(z.object((t.inputSchema ?? {}) as z.ZodRawShape)) as JsonSchema;
+  const properties = schema.properties ?? {};
+  const required = new Set(schema.required ?? []);
   lines.push("", "**Input:**");
-  if (keys.length === 0) {
+  if (Object.keys(properties).length === 0) {
     lines.push("- _(no arguments)_");
   } else {
-    for (const k of keys) {
-      const zod = schema[k];
-      const description = (zod as { description?: string })?.description ?? "";
-      lines.push(`- \`${k}: ${describeType(zod)}\`${description ? ` — ${description}` : ""}`);
+    for (const [key, prop] of Object.entries(properties)) {
+      const type = describeType(prop) + (required.has(key) ? "" : "?");
+      lines.push(`- \`${key}: ${type}\`${prop.description ? ` — ${prop.description}` : ""}`);
     }
   }
   lines.push("");
 }
 
 process.stdout.write(lines.join("\n"));
+process.exit(0); // importing the tool registry loads the logger; don't wait on it

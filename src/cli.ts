@@ -1,23 +1,25 @@
 #!/usr/bin/env node
-// Process entrypoint. Parses argv, applies an optional YAML config overlay
-// (file → env → flags — env stays authoritative, file only fills gaps),
-// handles --print-config / --validate-config short-circuits, then boots
-// the HTTP server via `require('./server').boot()`.
+// Process entrypoint. Parses argv, applies an optional YAML config overlay,
+// handles --print-config / --validate-config, then starts the HTTP server
+// or the stdio transport.
 //
-// Config precedence contract (documented in README/docs/architecture):
-//   1. CLI flags override everything (currently only --stdio / --config).
-//   2. process.env is authoritative for every named config key.
-//   3. --config <yaml> fills in defaults for keys not present in env.
+// Config precedence:
+//   1. CLI flags (--stdio) override everything.
+//   2. process.env is authoritative for every config key.
+//   3. --config <yaml> fills in keys not present in the environment.
 
 import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
-import { load as yamlLoad } from "js-yaml";
+import { loadAll as yamlLoadAll } from "js-yaml";
+import { redactUrl, redactUrlsInText } from "./redact";
+import { VERSION } from "./version";
 
 interface Args {
   config?: string;
   "print-config"?: boolean;
   "validate-config"?: boolean;
   stdio?: boolean;
+  version?: boolean;
   help?: boolean;
 }
 
@@ -32,7 +34,8 @@ Options:
   --print-config      Print the resolved config (API_KEY redacted) and exit
   --validate-config   Load config, exit 0 if valid, non-zero on error
   --stdio             Use stdio transport instead of HTTP (also: MCP_TRANSPORT=stdio)
-  --help              Show this help
+  -v, --version       Print the version and exit
+  -h, --help          Show this help
 
 Env vars are documented in .env.example.`;
 }
@@ -44,6 +47,7 @@ function parse(): Args {
       "print-config": { type: "boolean" },
       "validate-config": { type: "boolean" },
       stdio: { type: "boolean" },
+      version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
     strict: true,
@@ -52,28 +56,61 @@ function parse(): Args {
 }
 
 // Flat map YAML → env. Nested tables are rejected — env is a flat namespace,
-// and silently squashing `{tls: {enabled: true}}` into `TLS_ENABLED=true` is
-// the kind of magic that costs an on-call engineer 40 minutes. Exported for
-// tests.
-export function applyYamlOverlay(path: string): void {
+// and silently squashing `{tls: {enabled: true}}` into `TLS_ENABLED=true`
+// would be guesswork.
+export function applyYamlOverlay(path: string): string[] {
   const raw = readFileSync(path, "utf8");
-  applyYamlOverlayFromString(raw);
+  return applyYamlOverlayFromString(raw);
 }
 
-export function applyYamlOverlayFromString(raw: string): void {
-  const doc = yamlLoad(raw);
-  if (doc === null || doc === undefined) return; // empty file: no-op
+/** Format a YAML parse failure WITHOUT its snippet: js-yaml's error
+ * message embeds lines around the error position, which in a config
+ * file can include an API_KEY or credentialed CDP_URL line — and this
+ * message goes to stderr (container/CI logs). Reason + line/column
+ * only, URLs redacted like every other startup error. */
+export function formatYamlError(err: unknown): string {
+  const e = err as { reason?: unknown; mark?: { line?: unknown; column?: unknown } };
+  if (typeof e?.reason === "string") {
+    const where =
+      typeof e.mark?.line === "number" && typeof e.mark?.column === "number"
+        ? ` at line ${e.mark.line + 1}, column ${e.mark.column + 1}`
+        : "";
+    return redactUrlsInText(`YAML parse error${where}: ${e.reason}`);
+  }
+  return redactUrlsInText(err instanceof Error ? (err.message.split("\n")[0] ?? "") : String(err));
+}
+
+/** Applies the overlay to process.env; returns every key the file set or
+ * tried to set, so the caller can reject ones nothing reads. Exported
+ * for tests. */
+export function applyYamlOverlayFromString(raw: string): string[] {
+  // loadAll, because load() throws on a file with no document at all
+  // (empty, or only comments), which is a perfectly good "no overrides".
+  let docs: unknown[];
+  try {
+    docs = yamlLoadAll(raw);
+  } catch (err) {
+    throw new Error(formatYamlError(err), { cause: err });
+  }
+  if (docs.length > 1) throw new Error("config file must contain a single YAML document");
+  const doc = docs[0];
+  if (doc === null || doc === undefined) return [];
   if (typeof doc !== "object" || Array.isArray(doc)) {
     throw new Error(`config file must be a top-level YAML map, got ${Array.isArray(doc) ? "array" : typeof doc}`);
   }
-  for (const [key, value] of Object.entries(doc as Record<string, unknown>)) {
-    if (value === null || value === undefined) continue;
-    if (typeof value === "object") {
+  const entries = Object.entries(doc as Record<string, unknown>);
+  // Validate the whole file before applying any of it.
+  for (const [key, value] of entries) {
+    if (value !== null && typeof value === "object") {
       throw new Error(`config key "${key}" must be a scalar (string/number/boolean); nested tables are not supported`);
     }
+  }
+  for (const [key, value] of entries) {
+    if (value === null || value === undefined) continue;
     if (process.env[key] !== undefined && process.env[key] !== "") continue; // env wins
     process.env[key] = String(value);
   }
+  return entries.map(([key]) => key);
 }
 
 function main(): void {
@@ -90,34 +127,45 @@ function main(): void {
     process.exit(0);
   }
 
-  if (args.config) {
+  if (args.version) {
+    process.stdout.write(`${VERSION}\n`);
+    process.exit(0);
+  }
+
+  let overlayKeys: string[] = [];
+  if (args.config !== undefined) {
     try {
-      applyYamlOverlay(args.config);
+      if (args.config === "") throw new Error("no path given");
+      overlayKeys = applyYamlOverlay(args.config);
     } catch (err) {
       process.stderr.write(`[mcp-browser] failed to load --config ${args.config}: ${(err as Error).message}\n`);
       process.exit(1);
     }
   }
 
-  // stdio mode short-circuits: flip the transport marker so logger.ts routes
-  // to stderr (stdout is reserved for JSON-RPC), and inject a dummy API_KEY
-  // so config.ts's eager loadApiKey() doesn't fatal — auth only fires on the
-  // HTTP layer, which never boots when we go stdio.
-  const stdioMode = args.stdio || process.env.MCP_TRANSPORT === "stdio";
-  if (stdioMode) {
-    process.env.MCP_TRANSPORT = "stdio";
-    if (!process.env.API_KEY) {
-      process.env.API_KEY = "stdio-transport-no-auth-needed-placeholder-key-0000";
-    }
-  }
+  // Must be in the environment before config.ts is first loaded: it selects
+  // the transport (no API key in stdio mode) and logger.ts routes logs to
+  // stderr for it (stdout is reserved for JSON-RPC).
+  if (args.stdio) process.env.MCP_TRANSPORT = "stdio";
 
   // Importing config triggers its eager env parse (fail-fast on bad values).
   // Order matters: any YAML overlay above must have populated env already.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { config } = require("./config") as typeof import("./config");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { config, isKnownEnvName } = require("./config") as typeof import("./config");
+
+  // A key nothing reads is almost always a typo, and a typo'd restriction
+  // (URL_ALLOWLISTS, allow_evaluate) must not silently do nothing.
+  const unknown = overlayKeys.filter((key) => !isKnownEnvName(key));
+  if (unknown.length > 0) {
+    process.stderr.write(
+      `[mcp-browser] unknown key(s) in --config ${args.config}: ${unknown.join(", ")} ` +
+        `(keys are environment variable names, see .env.example)\n`
+    );
+    process.exit(1);
+  }
 
   if (args["print-config"]) {
-    const redacted = { ...config, apiKey: "[REDACTED]" };
+    const redacted = { ...config, apiKey: config.apiKey ? "[REDACTED]" : "", cdpUrl: redactUrl(config.cdpUrl) };
     process.stdout.write(`${JSON.stringify(redacted, null, 2)}\n`);
     process.exit(0);
   }
@@ -127,9 +175,9 @@ function main(): void {
     process.exit(0);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const server = require("./server") as typeof import("./server");
-  if (stdioMode) {
+  if (config.transport === "stdio") {
     server.bootStdio().catch((err) => {
       process.stderr.write(`[mcp-browser] stdio boot failed: ${(err as Error).message}\n`);
       process.exit(1);
