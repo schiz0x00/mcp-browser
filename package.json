@@ -1,6 +1,6 @@
 {
   "name": "mcp-browser",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "MCP server that drives a headless browser over CDP via Playwright: web automation and traffic analysis with per-session isolation and an SSRF guard",
   "type": "commonjs",
