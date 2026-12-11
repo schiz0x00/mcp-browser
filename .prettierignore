@@ -1,0 +1,6 @@
+dist/
+coverage/
+pnpm-lock.yaml
+CHANGELOG.md
+docs/tools.generated.md
+*.md

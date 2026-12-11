@@ -9,5 +9,6 @@ npm-debug.log
 .mcp.json
 .claude
 coverage
-*.test.ts
-*.test.js
+docs
+examples
+.github

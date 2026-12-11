@@ -63,6 +63,7 @@ Thumbs.db
 
 # misc
 coverage/
+coverage.lcov
 .nyc_output/
 *.sqlite
 *.db
