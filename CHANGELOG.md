@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0](https://github.com/schiz0x00/mcp-browser/compare/v1.0.0...v1.1.0) (2026-12-11)
+
+
+### Features
+
+* add observability, expand tool surface, CLI entrypoint, packaging scaffolding ([ab97232](https://github.com/schiz0x00/mcp-browser/commit/ab972325d598677cd2c71647983382e9abf741e5))
+* **analysis:** pure logic for traffic filters, HAR, request rules, tables, metadata and storage state ([d6c8cfd](https://github.com/schiz0x00/mcp-browser/commit/d6c8cfdda012ab6b12188e261a65443c01ffe775))
+* **browser:** request guard hardening and session support for the new tools ([ff60b6c](https://github.com/schiz0x00/mcp-browser/commit/ff60b6cf1e3584d145e31c5af4f98b7ec5abefdc))
+* **core:** config validation, log redaction, version module, metrics and tracing updates ([1c65eaf](https://github.com/schiz0x00/mcp-browser/commit/1c65eaf15cf4fc439d144ea67b37f7d3432f21e4))
+* **crawl:** crawl frontier, URL normalization and linear-time robots.txt matching ([277a2f7](https://github.com/schiz0x00/mcp-browser/commit/277a2f733458607a7c960ada7420342e59560aad))
+* **examples:** add MCP client config snippets for Claude Code, Desktop, Cursor, Windsurf, Cline ([519409c](https://github.com/schiz0x00/mcp-browser/commit/519409c1007f53b68cff6b45b5bb67cf02621b45))
+* **insight:** API discovery, request export, page audit, performance rating and snapshot diff ([850be47](https://github.com/schiz0x00/mcp-browser/commit/850be475648c3ea6b6dff79d0002e71aad1cfee1))
+* **profiles:** server-side profile store with atomic writes and symlink refusal ([4cdffe5](https://github.com/schiz0x00/mcp-browser/commit/4cdffe558fcf4bf3edca4f78544d75f37054e2f6))
+* **prompts:** MCP prompts for traffic analysis, forms, extraction, debugging, audit and crawl ([00dc537](https://github.com/schiz0x00/mcp-browser/commit/00dc53795a629fcd9e649ac85a1e4292bf738dca))
+* **server:** split tool surface into tools.ts; add new tools, resources, run_steps and stdio fixes ([5fc3fdf](https://github.com/schiz0x00/mcp-browser/commit/5fc3fdf0a0b3b3a16f19da9fb8997e422d1f557f))
+* **session-log:** per-session activity log with default-deny argument summaries ([da64084](https://github.com/schiz0x00/mcp-browser/commit/da64084a3d728cc3e586dd28fa4e17422cb90a16))
+
+
+### Bug Fixes
+
+* audit round 6 — bounded CDP session creation, redaction hardening, tab lifecycle and rule validation ([f118823](https://github.com/schiz0x00/mcp-browser/commit/f11882377e03040075f96e0a024ac1dcdc403790))
+
+
+### Documentation
+
+* add architecture, threat model, tools reference, changelog, README updates ([f9132fc](https://github.com/schiz0x00/mcp-browser/commit/f9132fc1d40b221510e5a81124c06a47f3e0731e))
+* **examples:** update client config examples and add YAML config example ([f8ae924](https://github.com/schiz0x00/mcp-browser/commit/f8ae9247d3a5f07ab0a5ae98255349b3328e1315))
+* round 6 — worker WebSocket gap, WebSocket rule preconditions, logging and config example corrections ([705620b](https://github.com/schiz0x00/mcp-browser/commit/705620b46aef1eed0600142691f936fde7263f15))
+* tool reference, architecture, threat model, README and changelog for the expanded tool set ([05927ea](https://github.com/schiz0x00/mcp-browser/commit/05927ea8bce6d90870eb14315a76e02ad0a828cb))
+
 ## [Unreleased]
 
 ### Security
