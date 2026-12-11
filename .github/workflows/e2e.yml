@@ -1,6 +1,8 @@
 name: E2E
 
 on:
+  push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -30,6 +32,5 @@ jobs:
       # `playwright` (the devDependency, bundled-browser variant) drives this
       # install — the runtime's own `playwright-core` never downloads a
       # browser. Chromium only: the E2E suite doesn't touch firefox/webkit.
-      - run: npx playwright install --with-deps chromium
-      - run: pnpm run build
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run e2e

@@ -1,22 +1,90 @@
 name: Release
 
-# Fires on tag push (e.g. v1.1.0). release-please cuts the tag; this job
-# publishes the artifacts that reference it: npm package (with provenance),
-# multi-arch OCI image on GHCR, SBOM, cosign keyless signature.
+# One workflow, on purpose. release-please (first job) maintains a release
+# PR from the conventional commits on main and, when that PR is merged, tags
+# the release. The publish jobs then run in this same workflow run, gated on
+# the release-please output: a tag pushed with the default GITHUB_TOKEN does
+# not trigger other workflows, so a separate "on: push: tags" workflow would
+# never fire.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      # The released commit. Every later job checks out this exact SHA, not
+      # the tag, so what is published is what was verified.
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # Nothing is published from a commit whose tests fail.
+  verify:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint
+      - run: pnpm test
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm run e2e
+
+      # The artifacts themselves, as a consumer gets them: the packed
+      # tarball must install and start, and the image must build and start.
+      - run: pnpm pack --pack-destination "$RUNNER_TEMP"
+      - run: |
+          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
+          npm init -y >/dev/null
+          npm install "$RUNNER_TEMP"/mcp-browser-*.tgz
+          npx mcp-browser --version
+          npx mcp-browser --stdio --validate-config
+          # Boot proof: --validate-config exits before dist/server.js
+          # loads, so only this initialize handshake shows the packed
+          # artifact (pruned dependencies and all) actually starts.
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"0"}}}' \
+            | timeout 15 npx mcp-browser --stdio > "$RUNNER_TEMP/stdio-out.jsonl" 2> "$RUNNER_TEMP/stdio-err.log" || true
+          cat "$RUNNER_TEMP/stdio-err.log"
+          grep -q '"id":1' "$RUNNER_TEMP/stdio-out.jsonl"
+          grep -q 'serverInfo' "$RUNNER_TEMP/stdio-out.jsonl"
+      - run: docker build -t mcp-browser:verify .
+      - run: docker run --rm -e API_KEY="$(openssl rand -hex 24)" mcp-browser:verify node dist/cli.js --validate-config
+      - run: |
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"0"}}}' \
+            | timeout 15 docker run --rm -i -e API_KEY="$(openssl rand -hex 24)" mcp-browser:verify node dist/cli.js --stdio > "$RUNNER_TEMP/image-out.jsonl" 2> "$RUNNER_TEMP/image-err.log" || true
+          cat "$RUNNER_TEMP/image-err.log"
+          grep -q '"id":1' "$RUNNER_TEMP/image-out.jsonl"
+          grep -q 'serverInfo' "$RUNNER_TEMP/image-out.jsonl"
+
   npm:
+    needs: [release-please, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,6 +92,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
       - run: corepack enable
       - uses: actions/setup-node@v4
         with:
@@ -32,19 +102,23 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      # prepublishOnly runs the unit tests; prepack builds the publish tree.
       - run: pnpm publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   ghcr:
+    needs: [release-please, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Push image to GHCR + keyless cosign attestation over OIDC.
+      # Push image to GHCR + keyless cosign signature over OIDC.
       packages: write
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -55,14 +129,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Tag both :vX.Y.Z and :latest. GITHUB_REF_NAME is the tag (e.g. v1.1.0).
+      # Tags: X.Y.Z, X.Y and latest, derived from the release tag (vX.Y.Z).
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
             type=raw,value=latest
 
       - id: build
@@ -73,16 +147,13 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # SBOM + provenance ride the same buildx invocation. `mode=max`
-          # gets file-level provenance, at some build-time cost — acceptable
-          # for a release cadence measured in weeks, not minutes.
           sbom: true
           provenance: mode=max
 
-      # Keyless cosign — no long-lived key on disk. The workflow's OIDC
-      # identity becomes the signer, and the transparency-log entry lands on
-      # Rekor. Verify with:
-      #   cosign verify ghcr.io/OWNER/mcp-browser:vX.Y.Z \
+      # Keyless cosign — no long-lived key. The workflow's OIDC identity is
+      # the signer and the entry lands in the Rekor transparency log.
+      # Verify with:
+      #   cosign verify ghcr.io/OWNER/mcp-browser:X.Y.Z \
       #     --certificate-identity-regexp 'https://github.com/OWNER/mcp-browser/.*' \
       #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - uses: sigstore/cosign-installer@v3
