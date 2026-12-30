@@ -19,21 +19,16 @@ real deployment and key.
 
 > [!NOTE]
 > stdio entries (marked `_comment` in the JSON, since JSON has no native
-> comments) point at `npx -y mcp-browser@<x.y.z> --stdio` — replace
-> `<x.y.z>` with an exact, vetted release version. Unpinned `npx` runs
-> whatever the latest release is (with your privileges, on every client
-> start); the same applies to the `mcp-remote` bridge below. That flag
-> needs a release that includes it — anything after 1.0.0. Older installs
-> should stay on the HTTP entries.
+> comments) run a build from source. mcp-browser is not published to npm, so
+> don't install or run an npm package of that name. Clone the repository,
+> build it (`corepack enable && pnpm install && pnpm run build`), and replace
+> `/path/to/mcp-browser` with the absolute path of your checkout. The
+> `mcp-remote` bridge below is a separate package run with `npx`: pin it to an
+> exact, vetted version.
 
 To use the second backend with a host whose file only shows `browser-a`,
 duplicate that block, name it `browser-b`, and change `mcp-a` to `mcp-b` in
 the URL.
-
-**Running from a checkout.** Until a release newer than 1.0.0 is on npm,
-build the repository (`corepack enable && pnpm install && pnpm run build`)
-and replace `"command": "npx", "args": ["-y", "mcp-browser@<x.y.z>", "--stdio"]`
-with `"command": "node", "args": ["/path/to/mcp-browser/dist/cli.js", "--stdio"]`.
 
 **Local pages.** The SSRF guard blocks `localhost` and private addresses by
 default. To drive an app on your own machine, add `"ALLOW_PRIVATE_IPS": "true"`
@@ -54,7 +49,7 @@ local Chrome required.
 client:
 
 ```bash
-CDP_URL=http://127.0.0.1:9222 npx mcp-browser@<x.y.z> --stdio
+CDP_URL=http://127.0.0.1:9222 node /path/to/mcp-browser/dist/cli.js --stdio
 ```
 
 It needs a Chrome reachable via `CDP_URL` -- start one locally with

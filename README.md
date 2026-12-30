@@ -228,6 +228,18 @@ a side effect of a read. Resource reads are counted in `/metrics`
 Point it at a Chrome you started locally, no Docker or DNS. You need
 Node ≥ 22.13 and Chrome or Chromium.
 
+Build the server from source. It is not published to npm, so don't install or
+run an npm package called `mcp-browser`.
+
+```bash
+git clone https://github.com/schiz0x00/mcp-browser.git && cd mcp-browser
+corepack enable        # once: provides the pnpm version pinned in package.json
+pnpm install
+pnpm run build
+```
+
+Then start Chrome:
+
 ```bash
 # Linux; the binary may be google-chrome-stable or chromium on your distro.
 # macOS: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -242,19 +254,17 @@ stdio block from [`examples/`](examples/) to its config:
 {
   "mcpServers": {
     "browser": {
-      "command": "npx",
-      "args": ["-y", "mcp-browser@<x.y.z>", "--stdio"],
+      "command": "node",
+      "args": ["/path/to/mcp-browser/dist/cli.js", "--stdio"],
       "env": { "CDP_URL": "http://127.0.0.1:9222" }
     }
   }
 }
 ```
 
-Replace `<x.y.z>` with an exact, vetted release version before use:
-unpinned `npx mcp-browser` executes whatever the latest release is, with
-your privileges, on every client start.
+Replace `/path/to/mcp-browser` with the absolute path of your checkout.
 
-The client starts `mcp-browser --stdio` itself and talks to it over
+The client starts the server with `--stdio` itself and talks to it over
 stdin/stdout; run by hand, it just sits waiting for a client. No `API_KEY`
 is needed in stdio mode — the auth layer only exists on the HTTP transport.
 
@@ -262,12 +272,6 @@ is needed in stdio mode — the auth layer only exists on the HTTP transport.
 `http://` form with stock Chrome: it is resolved through Chrome's
 `/json/version` endpoint. A bare `ws://host:port` also works, by falling
 back to the same discovery after the direct attempt fails.
-
-> [!NOTE]
-> `--stdio` is not in the 1.0.0 release. Until a later version is published,
-> build a checkout (`corepack enable && pnpm install && pnpm run build`) and
-> use `"command": "node", "args": ["/path/to/mcp-browser/dist/cli.js", "--stdio"]`
-> in the block above.
 
 > [!IMPORTANT]
 > The SSRF guard is on by default, so the browser refuses `localhost` and

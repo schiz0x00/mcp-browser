@@ -331,14 +331,13 @@ snapshot refs as a side effect of a read.
   **robots.txt patterns are never compiled to `RegExp`**: the origin
   being crawled controls them, so they are matched with a linear
   literal-segment matcher in `src/crawl.ts`.
-- **npx examples float and expose the key in argv.** The stdio examples
-  under `examples/` run `npx -y mcp-browser` (and the `mcp-remote` bridge)
-  unpinned: a compromised or typosquatted release would execute locally
-  with the user's privileges on next client start. Pin exact versions
-  (`mcp-browser@<version>`) in any real deployment. The bridge examples
-  also pass the API key in process argv (`--header x-api-key:<KEY>`),
-  readable by any local user via `ps` while it runs; prefer a secret
-  mechanism your host supports over argv where possible.
+- **The `mcp-remote` bridge runs through npx and exposes the key in
+  argv.** The bridge examples under `examples/` fetch `mcp-remote` with
+  `npx`: a compromised release would execute locally with the user's
+  privileges. Pin an exact, vetted version. They also pass the API key in
+  process argv (`--header x-api-key:<KEY>`), readable by any local user via
+  `ps` while it runs; prefer a secret mechanism your host supports over argv
+  where possible.
 - **Non-HTTP transports are not guarded.** The guard sees HTTP(S)
   requests and WebSocket handshakes. It does not see WebRTC (ICE/STUN/TURN
   packets and data channels a page opens with `RTCPeerConnection`),

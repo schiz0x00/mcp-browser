@@ -13,15 +13,15 @@
     "browser-a-stdio": {
       "_comment": "stdio mode: requires a local Chrome started with --remote-debugging-port=9222",
       "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "mcp-browser@<x.y.z>", "--stdio"],
+      "command": "node",
+      "args": ["/path/to/mcp-browser/dist/cli.js", "--stdio"],
       "env": { "CDP_URL": "http://127.0.0.1:9222" }
     },
     "browser-b-stdio": {
       "_comment": "stdio mode: point at a second local Chrome (--remote-debugging-port=9223) to run browser-a and browser-b side by side locally",
       "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "mcp-browser@<x.y.z>", "--stdio"],
+      "command": "node",
+      "args": ["/path/to/mcp-browser/dist/cli.js", "--stdio"],
       "env": { "CDP_URL": "http://127.0.0.1:9223" }
     }
   }
