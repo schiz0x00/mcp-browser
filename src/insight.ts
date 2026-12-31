@@ -86,14 +86,14 @@ export interface DiscoveredApi {
   truncated: boolean;
 }
 
-const API_RESOURCE_TYPES = new Set(["xhr", "fetch", "eventsource", "websocket"]);
+const API_RESOURCE_TYPES = new Set(["xhr", "fetch", "eventsource"]);
 
 function looksJsonXmlOrGraphql(mimeType: string): boolean {
   return /json|xml|graphql/i.test(mimeType);
 }
 
 /** True when a traffic entry looks like a backend API call rather than a
- * static subresource: an xhr/fetch/eventsource/websocket request, or any
+ * static subresource: an xhr/fetch/eventsource request, or any
  * request whose RESPONSE is JSON/XML/GraphQL-like. With `includeStatic`
  * everything with a parseable URL counts. */
 export function isApiLikeTraffic(entry: DiscoverTrafficLike, includeStatic: boolean): boolean {

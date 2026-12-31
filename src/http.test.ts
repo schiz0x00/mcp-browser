@@ -172,7 +172,7 @@ test("HTTP layer (no browser)", async (t) => {
       ]) {
         assert.ok(!names.includes(gated), `${gated} must not be listed by default`);
       }
-      assert.equal(names.length, 55);
+      assert.equal(names.length, 56);
 
       // A tool call fails cleanly (as a tool error) rather than hanging or
       // taking the process down.

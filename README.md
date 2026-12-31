@@ -57,7 +57,7 @@ another session saved, and thereby read that session's cookies and storage
 
 ## Tools
 
-There are 55 tools by default, 62 when both gates below are on, and 66
+There are 56 tools by default, 63 when both gates below are on, and 67
 when persisted profiles are also enabled (`ALLOW_COOKIES` +
 `PROFILE_DIR`). See [`docs/tools.md`](docs/tools.md) for the per-tool
 reference: input schema, return shape, and example calls.
@@ -116,7 +116,8 @@ read-only tools. A navigation inside an iframe alone also invalidates them.
 - `discover_api` — reverse-engineer the backend API from captured traffic: templated endpoints (`{id}`/`{uuid}`/`{token}`/`{date}` paths merged), call counts, statuses, request-body shapes (types only), GraphQL operation names, credential-looking query samples redacted.
 - `export_request` — render one captured request as a ready-to-run `curl`/`fetch`/`httpie` snippet (shell-quoted; truncated bodies and scrubbed cookies called out in comments).
 - `replay_request` — re-send a captured request from inside its page (guard, rules, CORS and the page's cookies apply exactly as for the page itself), with optional method/URL/header/body overrides; truncated captured bodies are refused. Mutating.
-- `clear_traffic` — reset a tab's traffic log.
+- `get_websocket_messages` — a tab's WebSocket connections and the messages sent and received on them, optionally filtered by connection URL or message id; **messages and URLs are not redacted**. At most 100 connections, 500 messages and 4096 bytes per text message are kept per tab.
+- `clear_traffic` — reset a tab's traffic log and its WebSocket messages (open sockets stay listed).
 - `console_log` — return buffered browser console messages and uncaught page errors for a tab.
 
 **Audits**
@@ -405,7 +406,9 @@ Read this before pointing it at anything you care about.
   headers, request bodies, tokens in URL query strings, and response bodies
   returned by `get_response_body` are returned as the browser sent/received
   them. (`get_response_body` bodies are page content, but they are not
-  redacted even without `ALLOW_COOKIES=true`.)
+  redacted even without `ALLOW_COOKIES=true`.) The same holds for WebSocket
+  messages and URLs from `get_websocket_messages`: they are **not redacted**,
+  can contain tokens or private data, and are untrusted page content.
 - **Capacity is per session.** `MAX_SESSIONS` × `MAX_TABS` pages can be open
   against one browser backend; size the two for the memory you give it.
 - **`ALLOWED_HOSTS` / `ALLOWED_ORIGINS` ship empty.** DNS-rebinding protection

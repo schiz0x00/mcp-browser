@@ -175,6 +175,14 @@ test("summarizeToolArgs: urlContains-style fragments lose credential values, lik
   }
 });
 
+test("summarizeToolArgs get_websocket_messages: its four arguments, with credentials redacted", () => {
+  const args = { tabId: "ab12cd34", urlContains: "/live?page=2", since: 7, limit: 20 };
+  assert.deepEqual(summarizeToolArgs("get_websocket_messages", args), args);
+  const summary = summarizeToolArgs("get_websocket_messages", { urlContains: "wss://a.example/?token=abc123" });
+  assert.ok(!JSON.stringify(summary).includes("abc123"), JSON.stringify(summary));
+  assert.ok(String(summary.urlContains).includes("[REDACTED]"), JSON.stringify(summary));
+});
+
 test("summarizableTools: every special-handler tool is listed, not only allowlisted ones", () => {
   const tools = summarizableTools();
   for (const special of [
