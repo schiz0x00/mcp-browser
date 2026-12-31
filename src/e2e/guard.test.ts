@@ -5,31 +5,11 @@
 // reached as `localhost` are not.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { startHarness } from "./harness";
 import { connect } from "./mcp-client";
-
-/** Minimal WebSocket server: completes the handshake, sends one text frame. */
-async function startWsServer(): Promise<{ port: number; server: Server }> {
-  const server = createServer();
-  server.on("upgrade", (req, socket) => {
-    const accept = createHash("sha1")
-      .update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-      .digest("base64");
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
-    );
-    const payload = Buffer.from("hello");
-    socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
-    // Anything the client sends back (its close frame) ends the connection.
-    socket.on("data", () => socket.destroy());
-    socket.on("error", () => {});
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { port: (server.address() as AddressInfo).port, server };
-}
+import { startWsServer } from "./websocket-server";
 
 /** A page that reports what happened to each thing it tried, as text. */
 function probePage(wsPort: number, fixturePort: number): string {
@@ -73,9 +53,7 @@ test("mcp-browser e2e: request guard", async (t) => {
   const driver = await connect({ url: harness.mcpUrl, apiKey: harness.apiKey });
   t.after(() => driver.close().catch(() => {}));
   const ws = await startWsServer();
-  t.after(async () => {
-    await new Promise<void>((resolve) => ws.server.close(() => resolve()));
-  });
+  t.after(() => ws.close());
   const probe = createServer((req, res) => {
     if (req.url === "/sw.js") {
       res.setHeader("content-type", "text/javascript").end("");
@@ -109,7 +87,7 @@ test("mcp-browser e2e: request guard", async (t) => {
   t.after(async () => {
     await driver.close().catch(() => {});
     await harness.teardown();
-    ws.server.close();
+    void ws.close();
     probe.close();
   });
 
