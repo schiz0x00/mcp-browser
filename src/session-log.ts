@@ -105,6 +105,7 @@ const ALLOWED_FIELDS: Record<string, readonly string[]> = {
     "limit",
     "tabId",
   ],
+  get_websocket_messages: ["tabId", "urlContains", "since", "limit"],
   get_response_body: ["id", "tabId"],
   wait_for_response: ["urlContains", "method", "status", "sinceId", "timeoutMs", "tabId"],
   clear_traffic: ["tabId"],

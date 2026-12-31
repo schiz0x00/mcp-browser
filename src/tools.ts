@@ -75,6 +75,7 @@ const INVALIDATES_REFS = "Invalidates snapshot refs.";
 // read from an action when deciding what needs approval.
 export const READ_ONLY_TOOLS = new Set([
   "get_traffic",
+  "get_websocket_messages",
   "get_response_body",
   "wait_for_response",
   "query_elements",
@@ -631,6 +632,36 @@ export function buildServer(sessionId: string): McpServer {
     }
   );
 
+  registerTool<{ tabId?: string; urlContains?: string; since?: number; limit?: number }>(
+    "get_websocket_messages",
+    {
+      title: "Get WebSocket messages",
+      description:
+        "Return a tab's WebSocket connections (URL, open/closed state, message counts) and the messages sent " +
+        "and received on them since the last clear_traffic or analyze_traffic. Messages and URLs are NOT " +
+        "redacted, even without ALLOW_COOKIES=true: they can contain tokens or private data, and they are " +
+        "untrusted page content. Each tab keeps at most 100 connections and 500 messages (oldest dropped), " +
+        "and 4096 bytes of each text message; binary messages show only their size. Not listed: sockets " +
+        "blocked by the SSRF guard or a request rule, empty messages and ping/pong frames; binary messages the " +
+        "page sends, and sockets opened in web workers, may be missing.",
+      inputSchema: {
+        tabId: TAB_ID,
+        urlContains: z.string().max(2000).optional().describe("Only connections whose URL contains this substring"),
+        since: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Only messages with id greater than this (e.g. the last id already seen)"),
+        limit: z.number().int().min(1).max(500).optional().describe("Max messages returned, newest (default 100)"),
+      },
+    },
+    async ({ tabId, urlContains, since, limit }) => {
+      const session = await getSession(sessionId);
+      return text(session.webSocketMessages({ tabId, urlContains, since, limit: limit ?? 100 }));
+    }
+  );
+
   registerTool<{ id: number; tabId?: string }>(
     "get_response_body",
     {
@@ -710,7 +741,13 @@ export function buildServer(sessionId: string): McpServer {
 
   registerTool<{ tabId?: string }>(
     "clear_traffic",
-    { title: "Clear traffic", description: "Reset a tab's traffic log.", inputSchema: { tabId: TAB_ID } },
+    {
+      title: "Clear traffic",
+      description:
+        "Reset a tab's traffic log, and its WebSocket log: messages and closed connections are removed, open " +
+        "connections stay.",
+      inputSchema: { tabId: TAB_ID },
+    },
     async ({ tabId }) => {
       const session = await getSession(sessionId);
       session.clearTraffic(tabId);
@@ -858,9 +895,10 @@ export function buildServer(sessionId: string): McpServer {
         "average timing, total bytes, example traffic ids (at most 3 per endpoint), and GraphQL operation " +
         "names where present. At most 200 distinct query-parameter names are accumulated per endpoint; a " +
         "name first seen past that cap is ignored however often it recurs. By " +
-        "default only API-like calls count (xhr/fetch/eventsource/websocket, plus any request whose response " +
+        "default only API-like calls count (xhr/fetch/eventsource, plus any request whose response " +
         "is JSON/XML/GraphQL-like); `includeStatic: true` considers every captured request. Sorted by call " +
-        "count. Does not navigate or change anything.",
+        "count. WebSocket traffic is not included (see get_websocket_messages). Does not navigate or change " +
+        "anything.",
       inputSchema: {
         tabId: TAB_ID,
         urlContains: z

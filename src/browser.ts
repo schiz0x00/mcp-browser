@@ -20,6 +20,7 @@ import TurndownService from "turndown";
 import { config } from "./config";
 import { logger } from "./logger";
 import { isCredentialParamName, redact, redactUrlsInText } from "./redact";
+import { shapeWebSocketResult, WebSocketLog, type WebSocketResult } from "./websocket-log";
 import * as metrics from "./metrics";
 import {
   buildHar,
@@ -1082,6 +1083,8 @@ interface PageEntry {
   seenHostsThisNav: Map<string, number>;
   consoleEvents: ConsoleEvent[];
   consoleCounter: number;
+  /** WebSocket connections and messages, bounded (see websocket-log.ts). */
+  webSockets: WebSocketLog;
   /** JavaScript dialogs this tab showed, newest last, bounded. */
   dialogEvents: DialogRecord[];
   dialogCounter: number;
@@ -1351,6 +1354,7 @@ class BrowserSession {
       seenHostsThisNav: new Map(),
       consoleEvents: [],
       consoleCounter: 0,
+      webSockets: new WebSocketLog(truncateText, MAX_URL_BYTES),
       dialogEvents: [],
       dialogCounter: 0,
       emulation: {},
@@ -2078,7 +2082,10 @@ class BrowserSession {
    * so trailing events fired while a page is closing still land somewhere
    * sane after the tab has been removed from `this.pages`. */
   private attachListeners(p: Page, entry: PageEntry) {
-    p.on("close", () => this.onPageClosed(p));
+    p.on("close", () => {
+      if (entry.page === p) entry.webSockets.closeAll();
+      this.onPageClosed(p);
+    });
     // Chrome drops the emulated media type on navigation (the emulated
     // *features* survive, and Playwright only reapplies media emulation
     // when a frame session starts), so a tab emulated to print would
@@ -2104,6 +2111,7 @@ class BrowserSession {
       if (frame === p.mainFrame()) {
         entry.seenHostsThisNav.clear();
         reapplyMediaEmulation();
+        if (entry.page === p) entry.webSockets.navigated();
       }
       // ANY frame's navigation invalidates the snapshot: refs inside a
       // swapped iframe would otherwise keep resolving (positionally) to
@@ -2144,6 +2152,9 @@ class BrowserSession {
       };
       entry.byRequest.set(request, trafficEntry);
       pushBounded(entry.traffic, trafficEntry, config.maxTrafficEntries);
+      if (isMainFrame && entry.page === p && request.isNavigationRequest()) {
+        entry.webSockets.navigationRequested(request);
+      }
     });
 
     p.on("response", async (response) => {
@@ -2210,6 +2221,7 @@ class BrowserSession {
     });
 
     p.on("requestfailed", (request) => {
+      entry.webSockets.navigationFailed(request);
       const trafficEntry = entry.byRequest.get(request);
       if (!trafficEntry) return;
       trafficEntry.failure = request.failure()?.errorText ?? "unknown";
@@ -2224,6 +2236,16 @@ class BrowserSession {
       );
     p.on("console", (msg) => pushConsole(msg.type(), msg.text()));
     p.on("pageerror", (err) => pushConsole("pageerror", err.message));
+
+    p.on("websocket", (ws) => {
+      if (entry.page !== p) return; // a replaced page on its way out
+      const log = entry.webSockets;
+      const id = log.open(ws.url());
+      ws.on("framesent", ({ payload }) => log.message(id, "sent", payload));
+      ws.on("framereceived", ({ payload }) => log.message(id, "received", payload));
+      ws.on("socketerror", (error) => log.error(id, error));
+      ws.on("close", () => log.close(id));
+    });
 
     // Every dialog on every tab (popups and recreated pages included —
     // this is where those pages get their listeners) is answered under
@@ -2304,6 +2326,7 @@ class BrowserSession {
       swapped = true;
       entry.closePendingWhileRecreating = false; // any pending close was the old page's, now swapped out
       entry.seenHostsThisNav.clear(); // verdicts cached for the old page don't carry over
+      entry.webSockets.closeAll(); // the old page's sockets go with it
       // Invalidate NOW, before any await: an unqueued read resolving refs
       // against the fresh page must not pass the old snapshot's checks.
       this.invalidateSnapshot(entry);
@@ -4335,6 +4358,13 @@ class BrowserSession {
     return this.tab(tabId).traffic;
   }
 
+  /** A tab's WebSocket connections and messages, cut to `limit` messages
+   * and MAX_RESPONSE_BYTES. Page content, not redacted. */
+  webSocketMessages(opts: { tabId?: string; urlContains?: string; since?: number; limit: number }): WebSocketResult {
+    const { connections, messages } = this.tab(opts.tabId).webSockets.read(opts);
+    return shapeWebSocketResult(connections, messages, opts.limit, config.maxResponseBytes);
+  }
+
   /** Empty a tab's traffic log together with its side-tables: an
    * in-flight pre-clear request's response must not notify waiters (or
    * resurrect a body) for an entry that is no longer in the log. Shared
@@ -4345,6 +4375,7 @@ class BrowserSession {
     entry.responses = new WeakMap();
     entry.cookieMeta = new WeakMap();
     entry.completedResponses = new WeakSet();
+    entry.webSockets.reset();
   }
 
   clearTraffic(tabId?: string): void {

@@ -46,7 +46,7 @@ test("mcp-browser e2e: evaluate-on / cookies-off / PROFILE_DIR-set gate quadrant
   ]) {
     assert.ok(!names.includes(gated), `${gated} must not register while ALLOW_COOKIES is off`);
   }
-  assert.equal(names.length, 56, "55 base tools + evaluate, nothing else");
+  assert.equal(names.length, 57, "56 base tools + evaluate, nothing else");
 
   // run_steps dispatch honours the same gates: gated-off tools are
   // "Unknown tool" steps, exactly as absent from tools/list.

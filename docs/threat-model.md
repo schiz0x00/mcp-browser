@@ -378,6 +378,11 @@ snapshot refs as a side effect of a read.
   visited page can reach the model either way. (Log output is redacted
   separately — see Repudiation above — but that does not apply to the
   traffic log itself.)
+- **WebSocket messages and URLs are not redacted.**
+  `get_websocket_messages` returns what a page sent and received, and the
+  socket URLs, as captured (size-capped), even without `ALLOW_COOKIES=true`.
+  They can contain tokens or private data and are untrusted page content.
+  Message contents are not written to the server log or the session log.
 - **Downloads are written to disk before the size cap is checked.**
   `installDownloadHandler` in `src/browser.ts` saves each download into the
   session temp directory first and only then stats it; a file over

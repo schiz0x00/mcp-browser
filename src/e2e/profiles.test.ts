@@ -50,6 +50,7 @@ test("mcp-browser e2e: persisted profiles", async (t) => {
     // This harness registers the full surface (both gates + profiles).
     const EXPECTED_READ_ONLY = new Set([
       "get_traffic",
+      "get_websocket_messages",
       "get_response_body",
       "wait_for_response",
       "query_elements",

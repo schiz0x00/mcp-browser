@@ -38,7 +38,8 @@ invalidated it. Read-only tools are not queued.
 Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`,
 `openWorldHint`): `openWorldHint` is `true` for every tool, `readOnlyHint`
 matches the read-only list below, and `destructiveHint` is its inverse. The
-read-only tools are `get_traffic`, `get_response_body`, `wait_for_response`,
+read-only tools are `get_traffic`, `get_websocket_messages`,
+`get_response_body`, `wait_for_response`,
 `query_elements`, `extract_metadata`, `extract_table`,
 `wait_for_selector`, `snapshot`, `wait_for_ref`, `wait_for_text`,
 `wait_for_load_state`, `get_html`, `extract_text`, `extract_markdown`,
@@ -113,7 +114,8 @@ headers, sizes, timing) plus an aggregated summary.
 | `settleMs` | integer, 0-30000 | no | `1500` | Extra wait after nav settles, so late XHR/fetch traffic gets captured. |
 | `limit` | integer, 1-2000 | no | `200` | Max requests included in the response (full log still captured internally). |
 
-Clears the active tab's traffic log before navigating. Invalidates snapshot
+Clears the active tab's traffic log before navigating (and resets its WebSocket
+log, as `clear_traffic` does). Invalidates snapshot
 refs, even when the navigation fails.
 
 Return shape (`boundedTraffic` in `src/tools.ts`):
@@ -386,9 +388,102 @@ Example:
 
 No gating flag.
 
+## get_websocket_messages
+
+Return a tab's WebSocket connections and the messages sent and received on
+them since the last `clear_traffic` or `analyze_traffic`. WebSockets do not
+appear in `get_traffic`.
+
+**Messages and URLs are not redacted**, even without `ALLOW_COOKIES=true`:
+they can contain tokens or private data. They are untrusted page content.
+
+| Field | Type | Required | Default | Notes |
+|:--|:--|:--|:--|:--|
+| `tabId` | string (1-64) | no | active tab | Which tab's WebSocket log to read. |
+| `urlContains` | string (max 2000) | no | — | Only connections whose URL contains this substring, and their messages. |
+| `since` | integer ≥0 | no | `0` | Only messages with a greater id. Ids keep increasing across resets. |
+| `limit` | integer, 1-500 | no | `100` | Max messages returned: the newest, listed oldest first. |
+
+`since` and `limit` affect messages only: every connection matching
+`urlContains` is listed.
+
+Return shape:
+
+```json
+{
+  "totalConnections": 1,
+  "shownConnections": 1,
+  "totalMessages": 2,
+  "shownMessages": 2,
+  "truncated": false,
+  "connections": [
+    {
+      "id": 1,
+      "url": "wss://example.com/live",
+      "state": "open",
+      "openedAt": 1760000000000,
+      "sentCount": 1,
+      "receivedCount": 1
+    }
+  ],
+  "messages": [
+    {
+      "id": 1,
+      "connectionId": 1,
+      "direction": "sent",
+      "ts": 1760000000100,
+      "type": "text",
+      "text": "{\"subscribe\":\"prices\"}",
+      "sizeBytes": 22
+    },
+    {
+      "id": 2,
+      "connectionId": 1,
+      "direction": "received",
+      "ts": 1760000000200,
+      "type": "binary",
+      "sizeBytes": 512
+    }
+  ]
+}
+```
+
+`state` is `open` or `closed`; a closed connection also has `closedAt`, and a
+failed one `error`. Times are epoch milliseconds. `sizeBytes` is the original
+payload size; a binary message has no `text`, and a cut text message has
+`truncated: true`. `sentCount`/`receivedCount` count everything since the last
+reset, including messages no longer kept. The top-level `truncated` is true
+when something matching was left out by `limit` or `MAX_RESPONSE_BYTES`
+(connections get at most half of it; the newest are kept).
+
+Limits per tab: 100 connections (the oldest closed one is dropped first, with
+its messages), 500 messages (oldest dropped), 4096 bytes per text message.
+
+Not listed: sockets blocked by the SSRF guard or a request rule, empty
+messages, and ping/pong frames. Sockets opened in web workers may be missing.
+Binary messages the page sends may be missing too: those sent as a `Blob`,
+which includes messages resent by the SSRF guard's WebSocket route (on by
+default) unless the page sets `binaryType` to `"arraybuffer"`.
+Navigating to a new page marks its sockets `closed`; after a navigation that
+ends on the browser's error page, a socket may still show `open`.
+
+Example:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": { "name": "get_websocket_messages", "arguments": { "urlContains": "/live", "since": 40 } }
+}
+```
+
+No gating flag.
+
 ## clear_traffic
 
-Reset a tab's traffic log.
+Reset a tab's traffic log, and its WebSocket log: messages and closed
+connections are removed, open connections stay, with their counts at zero.
 
 | Field | Type | Required | Default | Notes |
 |:--|:--|:--|:--|:--|
@@ -606,7 +701,7 @@ length-plus-digit/letter-mixture heuristics, so ordinary words survive.
 |:--|:--|:--|:--|:--|
 | `tabId` | string (1-64) | no | active tab | Which tab's traffic log to analyse. |
 | `urlContains` | string (max 2000) | no | — | Only consider requests whose URL contains this substring. |
-| `includeStatic` | bool | no | `false` | By default only API-like calls count: xhr/fetch/eventsource/websocket resource types, plus any request whose response is JSON/XML/GraphQL-like. `true` considers every captured request. |
+| `includeStatic` | bool | no | `false` | By default only API-like calls count: xhr/fetch/eventsource resource types, plus any request whose response is JSON/XML/GraphQL-like. `true` considers every captured request. WebSocket traffic is not included; see `get_websocket_messages`. |
 | `limit` | integer, 1-200 | no | `50` | Max endpoints returned (after sorting by call count). |
 
 Return shape (`discoverApiFromTraffic` in `src/insight.ts`):
@@ -2310,6 +2405,7 @@ uploading files, and PDF export. All additive — every tool above keeps
 working unchanged, and (unless it takes its own `tabId`) continues to
 operate on whatever tab is currently *active*. Tools that take an
 optional `tabId` default to the active tab: `get_traffic`,
+`get_websocket_messages`,
 `get_response_body`, `clear_traffic`, `console_log`, `get_dialogs`,
 `download_file`, `wait_for_response`, `export_har`, `discover_api`,
 `export_request`, `replay_request`, `audit_page`,

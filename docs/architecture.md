@@ -49,8 +49,8 @@ parsed and validated once in `src/config.ts` at startup. `src/server.ts`
 owns the HTTP app (`boot`) and the stdio entrypoint (`bootStdio`): API-key
 auth, per-IP rate limiting, the MCP transports, session lifecycle, and the
 `/live`, `/ready`, `/health`, and `/metrics` endpoints. `src/tools.ts`
-(`buildServer`) registers every MCP tool — 55 by default, 62 with both the
-`evaluate` and cookie gates on, 66 when persisted profiles are also enabled
+(`buildServer`) registers every MCP tool — 56 by default, 63 with both the
+`evaluate` and cookie gates on, 67 when persisted profiles are also enabled
 (`ALLOW_COOKIES` + `PROFILE_DIR`) — plus six MCP prompts (`src/prompts.ts`)
 and the MCP resources described below, on one `McpServer` per session.
 `src/browser.ts` owns the CDP connection, the request guard, and the
@@ -439,6 +439,24 @@ the model via `boundedTraffic` in `buildServer` (`src/tools.ts`), which
 halves the shown slice until the serialized payload fits
 `MAX_RESPONSE_BYTES`.
 
+WebSocket traffic does not go through these events. The same
+`attachListeners` also follows each page's `websocket` event into a per-tab
+`WebSocketLog` (`src/websocket-log.ts`), read by `get_websocket_messages` and
+reset together with the traffic log. It keeps at most 100 connections (the
+oldest closed one is dropped first), 500 messages and 4096 bytes of each text
+message; of a binary message only the size is kept. Playwright forgets a
+page's sockets when the main frame commits a new document, so their `close`
+may never arrive: a `framenavigated` that follows a main-frame navigation
+request marks the open connections closed (a later message reopens one), while
+a same-document change such as `pushState` leaves them open. Messages and URLs
+are not redacted. Sockets blocked by the guard or a request rule never open,
+so they are not listed; sockets opened in web workers may be missing, and
+empty messages and ping/pong frames are not reported. Binary messages the page
+sends may be missing as well: Chromium is not expected to report the content of
+a sent `Blob`, and Playwright drops frames without content. The guard's
+WebSocket route resends binary messages as a `Blob` while the socket's
+`binaryType` is the default `"blob"`.
+
 ## Backend selection via `CDP_URL`
 
 The only thing that differs between the two deployed instances of the image
@@ -506,6 +524,8 @@ still connects, through that fallback.
   validation and in-directory path checks, atomic `0600` writes under a
   `0700` directory, count/size caps, and symlink refusal, unit-tested in
   `src/profiles.test.ts`.
+- `src/websocket-log.ts` — the per-tab WebSocket log: its limits, open/closed
+  bookkeeping and result shaping, unit-tested in `src/websocket-log.test.ts`.
 - `src/session-log.ts` — the per-session activity log's pure core: the
   bounded store behind `get_session_log` and the default-deny argument
   summarizer (redacted URLs, truncated strings, secret values replaced by

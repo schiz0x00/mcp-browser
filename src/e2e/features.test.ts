@@ -61,7 +61,7 @@ test("mcp-browser e2e: features", async (t) => {
     for (const profileTool of ["save_profile", "load_profile", "list_profiles", "delete_profile"]) {
       assert.ok(!names.includes(profileTool), `${profileTool} must not be listed without PROFILE_DIR`);
     }
-    assert.equal(names.length, 62);
+    assert.equal(names.length, 63);
     // The read-only list is maintained by hand next to the registrations.
     // (Imported here, not at the top: it loads config, which the harness
     // must set up first.)
