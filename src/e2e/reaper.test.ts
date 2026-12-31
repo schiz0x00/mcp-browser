@@ -12,7 +12,7 @@ test("mcp-browser e2e: idle sweep during an in-flight crawl does not reap the se
   t.after(() => harness.teardown());
   const driver = await connect({ url: harness.mcpUrl, apiKey: harness.apiKey });
   t.after(() => driver.close().catch(() => {}));
-  const { sweepIdle, transports } = await import("../server");
+  const { sweepIdle, transports } = await import("../server.js");
 
   assert.equal((await driver.callJson<{ status: number }>("navigate", { url: harness.fixtureUrl })).status, 200);
   const sessionId = [...transports.keys()][0];

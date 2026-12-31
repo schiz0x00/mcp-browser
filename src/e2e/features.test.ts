@@ -65,7 +65,7 @@ test("mcp-browser e2e: features", async (t) => {
     // The read-only list is maintained by hand next to the registrations.
     // (Imported here, not at the top: it loads config, which the harness
     // must set up first.)
-    const { READ_ONLY_TOOLS } = await import("../tools");
+    const { READ_ONLY_TOOLS } = await import("../tools.js");
     for (const name of READ_ONLY_TOOLS) {
       // list_profiles is read-only but PROFILE_DIR-gated, so it is the one
       // read-only name this harness (no PROFILE_DIR) does not register.

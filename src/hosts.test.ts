@@ -60,7 +60,7 @@ test("ALLOWED_HOSTS rejects requests for any other Host; ALLOWED_ORIGINS gates O
   const port = await freePort();
   process.env.ALLOWED_HOSTS = `127.0.0.1:${port}`;
   process.env.ALLOWED_ORIGINS = "https://good.example";
-  const { app, transports } = await import("./server");
+  const { app, transports } = await import("./server.js");
   const server = app.listen(port, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   t.after(async () => {

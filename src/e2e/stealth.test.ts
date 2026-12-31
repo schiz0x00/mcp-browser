@@ -32,7 +32,7 @@ test("stealth E2E gated by RUN_STEALTH_E2E=1", { skip: !RUN }, async (t) => {
   // CDP_URL is left as whatever the caller set — this test does not launch
   // or manage a browser, only points the app at one that already exists.
 
-  const { app, transports, shutdown } = await import("../server");
+  const { app, transports, shutdown } = await import("../server.js");
   const appServer = await new Promise<import("node:http").Server>((resolve, reject) => {
     const s = app.listen(appPort, "127.0.0.1", () => resolve(s));
     s.once("error", reject);

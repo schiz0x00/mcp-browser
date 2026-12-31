@@ -96,7 +96,7 @@ test("mcp-browser e2e: persisted profiles", async (t) => {
     // Every registered tool has a session-log summarizer decision (an
     // allowlist entry or a special handler) — a new tool registered
     // without one would silently record nothing.
-    const { summarizableTools } = await import("../session-log");
+    const { summarizableTools } = await import("../session-log.js");
     const summarizable = new Set(summarizableTools());
     for (const name of names) {
       assert.ok(summarizable.has(name), `${name} has no summarizer decision`);

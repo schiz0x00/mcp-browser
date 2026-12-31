@@ -338,7 +338,7 @@ test("mcp-browser e2e: interaction tools", async (t) => {
     // settle before its 8s field timeout — so "still pending after B's
     // navigation" is observable proof of capture, and a lost race is
     // detected and retried with a fresh wedged tab instead of flaking.
-    const { transports } = await import("../server");
+    const { transports } = await import("../server.js");
     let tabAId = "";
     let fillSettled = false;
     let fillError = "";
