@@ -47,6 +47,7 @@ import {
   isKnownEnvName,
   configEnvNames,
 } from "./config";
+import { ENV_NAMES } from "./env-names";
 import {
   boundRunSteps,
   buildHar,
@@ -871,6 +872,10 @@ test("every variable config.ts reads is documented in .env.example", () => {
   const documented = new Set(documentedEnvNames());
   const undocumented = configEnvNames().filter((name) => !documented.has(name));
   assert.deepEqual(undocumented, [], "add these to .env.example (and the README variable table)");
+});
+
+test("env-names.ts lists exactly the variables config.ts reads", () => {
+  assert.deepEqual([...ENV_NAMES].sort(), configEnvNames());
 });
 
 test("hostAllowedBySuffix: a trailing dot is the same host", () => {

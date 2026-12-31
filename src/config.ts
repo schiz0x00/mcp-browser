@@ -2,7 +2,10 @@
 // exported as a single frozen object. Fail fast (and loud) on bad values —
 // this process should never boot half-configured.
 
+import { type EnvName } from "./env-names";
 import { redactUrl } from "./redact";
+
+export { isKnownEnvName } from "./env-names";
 
 const PLACEHOLDER_API_KEY = "change-me-to-a-long-random-string";
 const LOG_LEVELS = ["trace", "debug", "info", "warn", "error", "fatal", "silent"] as const;
@@ -20,18 +23,19 @@ export function parseInteger(raw: string, min = 0): number | undefined {
   return Number.isSafeInteger(n) && n >= min ? n : undefined;
 }
 
-// Every variable this module reads, so the CLI can reject a config file key
-// that would otherwise be silently ignored (a typo'd URL_ALLOWLIST must not
-// quietly leave the allowlist empty).
+// Every variable this module reads. ENV_NAMES (env-names.ts) must list the
+// same names, so the CLI can reject a config file key that would otherwise be
+// silently ignored (a typo'd URL_ALLOWLIST must not quietly leave the
+// allowlist empty).
 const known = new Set<string>(["API_KEY", "CDP_URL"]);
 
-function read(name: string): string | undefined {
+function read(name: EnvName): string | undefined {
   known.add(name);
   const raw = process.env[name];
   return raw === undefined || raw === "" ? undefined : raw;
 }
 
-function int(name: string, def: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+function int(name: EnvName, def: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   const raw = read(name);
   if (raw === undefined) return def;
   const n = parseInteger(raw, min);
@@ -53,7 +57,7 @@ export function parseBool(raw: string): boolean | undefined {
   return undefined;
 }
 
-function bool(name: string, def: boolean): boolean {
+function bool(name: EnvName, def: boolean): boolean {
   const raw = read(name);
   if (raw === undefined) return def;
   const parsed = parseBool(raw);
@@ -63,7 +67,7 @@ function bool(name: string, def: boolean): boolean {
   return parsed;
 }
 
-function csv(name: string): string[] {
+function csv(name: EnvName): string[] {
   const raw = read(name);
   if (!raw) return [];
   return raw
@@ -72,7 +76,7 @@ function csv(name: string): string[] {
     .filter(Boolean);
 }
 
-function oneOf<T extends string>(name: string, allowed: readonly T[], def: T): T {
+function oneOf<T extends string>(name: EnvName, allowed: readonly T[], def: T): T {
   const raw = read(name);
   if (raw === undefined) return def;
   const v = raw.trim().toLowerCase() as T;
@@ -288,31 +292,7 @@ export const config = Object.freeze({
 
 export type Config = typeof config;
 
-// Not read here, but legitimate in the same environment or config file:
-// optional tracing, and the deployment variables docker-compose.yml / the
-// Caddyfile use. Enumerated EXACTLY (never by pattern): a typo'd key like
-// OBSURA_IMAGE or OTEL_EXPORTER_OTLP_ENDPOIN must be rejected like any
-// other unknown key instead of silently never applying.
-const EXTERNAL_ENV = new Set([
-  "DOMAIN",
-  "ACME_EMAIL",
-  "MCP_A_PORT",
-  "MCP_B_PORT",
-  "OBSCURA_IMAGE",
-  "OBSCURA_DIGEST",
-  "CLOAKBROWSER_IMAGE",
-  "CLOAKBROWSER_DIGEST",
-  "CADDY_IMAGE",
-  "CADDY_DIGEST",
-  "OTEL_EXPORTER_OTLP_ENDPOINT",
-]);
-
 /** Every variable name this module reads. */
 export function configEnvNames(): string[] {
   return [...known].sort();
-}
-
-/** Is `name` a variable this server (or its bundled deployment) uses? */
-export function isKnownEnvName(name: string): boolean {
-  return known.has(name) || EXTERNAL_ENV.has(name);
 }

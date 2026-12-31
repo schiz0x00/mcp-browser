@@ -10,7 +10,8 @@
 
 import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
-import { loadAll as yamlLoadAll } from "js-yaml";
+import { CORE_SCHEMA, loadAll as yamlLoadAll, mapTag } from "js-yaml";
+import { isKnownEnvName } from "./env-names";
 import { redactUrl } from "./redact";
 import { VERSION } from "./version";
 
@@ -140,8 +141,10 @@ const SAFE_YAML_REASONS = [
  * line/column. js-yaml's message embeds lines around the error, and many
  * of its reasons quote aliases or tags — either can be an API_KEY, and this
  * message goes to stderr (container/CI logs). So a reason only selects a
- * phrase from SAFE_YAML_REASONS; an unrecognised one is never printed. */
-export function formatYamlError(err: unknown): string {
+ * phrase from SAFE_YAML_REASONS; an unrecognised one is never printed.
+ * A repeated key is named only if it is a known setting: any other key
+ * text may be a value (`{API_KEY:secret}`, an alias, a nested collection). */
+export function formatYamlError(err: unknown, repeatedKey?: string): string {
   const e = err as { reason?: unknown; mark?: { line?: unknown; column?: unknown } };
   const reason = e?.reason;
   if (typeof reason !== "string") return "YAML parse error";
@@ -150,7 +153,8 @@ export function formatYamlError(err: unknown): string {
       ? ` at line ${e.mark.line + 1}, column ${e.mark.column + 1}`
       : "";
   const safe = SAFE_YAML_REASONS.find((phrase) => reason.startsWith(phrase));
-  return `YAML parse error${where}: ${safe ?? "invalid YAML"}`;
+  const name = repeatedKey !== undefined && isKnownEnvName(repeatedKey) ? ` "${repeatedKey}"` : "";
+  return `YAML parse error${where}: ${safe ?? "invalid YAML"}${name}`;
 }
 
 /** Applies the overlay to process.env; returns every key the file set or
@@ -160,10 +164,21 @@ export function applyYamlOverlayFromString(raw: string): string[] {
   // loadAll, because load() throws on a file with no document at all
   // (empty, or only comments), which is a perfectly good "no overrides".
   let docs: unknown[];
+  // js-yaml's "duplicated mapping key" error does not say which key, so
+  // note it as the parser's duplicate check finds it.
+  let repeatedKey: string | undefined;
+  const schema = CORE_SCHEMA.withTags({
+    ...mapTag,
+    has: (map, key) => {
+      const found = mapTag.has(map, key);
+      if (found) repeatedKey = String(key);
+      return found;
+    },
+  });
   try {
-    docs = yamlLoadAll(raw);
+    docs = yamlLoadAll(raw, { schema });
   } catch (err) {
-    throw new Error(formatYamlError(err), { cause: err });
+    throw new Error(formatYamlError(err, repeatedKey), { cause: err });
   }
   if (docs.length > 1) throw new Error("config file must contain a single YAML document");
   const doc = docs[0];
@@ -224,7 +239,7 @@ function main(): void {
   // Importing config triggers its eager env parse (fail-fast on bad values).
   // Order matters: any YAML overlay above must have populated env already.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { config, isKnownEnvName } = require("./config") as typeof import("./config");
+  const { config } = require("./config") as typeof import("./config");
 
   // A key nothing reads is almost always a typo, and a typo'd restriction
   // (URL_ALLOWLISTS, allow_evaluate) must not silently do nothing.

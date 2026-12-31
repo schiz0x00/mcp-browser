@@ -123,6 +123,53 @@ test("YAML overlay: parse errors carry no config snippet (secrets must not reach
   assert.ok(!message.includes("BROKEN"), `parse error leaked config lines: ${message}`);
 });
 
+test("YAML overlay: a repeated key is named, no value is printed, nothing is applied", () => {
+  const files = [
+    "MAX_TABS: FIRSTSECRET\nMAX_TABS: SECONDSECRET\n",
+    'MAX_TABS: FIRSTSECRET\n"MAX_TABS": SECONDSECRET\n',
+    "{MAX_TABS: FIRSTSECRET, MAX_TABS: SECONDSECRET}\n",
+    "&name MAX_TABS: FIRSTSECRET\n*name : SECONDSECRET\n",
+  ];
+  withEnv({ MAX_TABS: undefined }, () => {
+    for (const file of files) {
+      assert.throws(
+        () => applyYamlOverlayFromString(file),
+        (err: Error) => {
+          assert.match(err.message, /^YAML parse error at line 1|^YAML parse error at line 2/);
+          assert.match(err.message, /duplicated mapping key "MAX_TABS"$/);
+          assert.doesNotMatch(err.message, /SECRET/);
+          return true;
+        },
+        file
+      );
+      assert.equal(process.env.MAX_TABS, undefined);
+    }
+  });
+});
+
+test("YAML overlay: a repeated key that is not a known setting is not echoed", () => {
+  // Key text can be a value: glued to the name, reached by alias, or nested.
+  const files = [
+    "{API_KEY:GLUEDSECRET, API_KEY:GLUEDSECRET}\n",
+    "{API_KEY=GLUEDSECRET, API_KEY=GLUEDSECRET}\n",
+    "? Bearer GLUEDSECRET\n? Bearer GLUEDSECRET\n",
+    "{API_KEY-GLUEDSECRET, API_KEY-GLUEDSECRET}\n",
+    "API_KEY: &k GLUEDSECRET\n*k : a\n*k : b\n",
+    "API_KEY: {GLUEDSECRET, GLUEDSECRET}\n",
+  ];
+  for (const file of files) {
+    assert.throws(
+      () => applyYamlOverlayFromString(file),
+      (err: Error) => {
+        assert.match(err.message, /duplicated mapping key$/);
+        assert.doesNotMatch(err.message, /GLUEDSECRET/);
+        return true;
+      },
+      file
+    );
+  }
+});
+
 test("YAML overlay: an empty env value does not count as set", () => {
   withEnv({ P5_YAML_G: "" }, () => {
     applyYamlOverlayFromString("P5_YAML_G: from-file\n");
@@ -260,6 +307,19 @@ test("cli: --config fills unset keys, the environment wins, unknown keys are rej
   const typo = cli(["--validate-config", "--config", configFile("URL_ALLOWLISTS: example.com\n")], { API_KEY: KEY });
   assert.equal(typo.code, 1);
   assert.match(typo.stderr, /unknown key\(s\).*URL_ALLOWLISTS/);
+
+  const twice = cli(["--validate-config", "--config", configFile("MAX_TABS: 7391\nMAX_TABS: 8462\n")], {
+    API_KEY: KEY,
+  });
+  assert.equal(twice.code, 1);
+  assert.match(twice.stderr, /duplicated mapping key "MAX_TABS"/);
+  assert.doesNotMatch(twice.stdout + twice.stderr, /7391|8462/);
+
+  // A missing API_KEY or a bad variable must not replace the parse error.
+  const badEnv = cli(["--validate-config", "--config", configFile("MAX_TABS: 1\nMAX_TABS: 2\n")], { PORT: "nope" });
+  assert.equal(badEnv.code, 1);
+  assert.match(badEnv.stderr, /duplicated mapping key "MAX_TABS"/);
+  assert.doesNotMatch(badEnv.stderr, /fatal config error/);
 
   const missing = cli(["--validate-config", "--config", "/nonexistent/config.yaml"], { API_KEY: KEY });
   assert.equal(missing.code, 1);
