@@ -84,7 +84,7 @@ export function redactUrl(rawUrl: string): string {
   } catch {
     // Not parseable as a URL, but it may still look like one: drop anything
     // that could be userinfo or a query string rather than echo it.
-    return rawUrl.replace(/\/\/[^/@\s]*@/, "//REDACTED@").replace(/[?#].*$/s, "?[REDACTED]");
+    return rawUrl.replace(/\/\/[^/@\s]*@(?:[^/?#\s]*@)?/, "//REDACTED@").replace(/[?#].*$/s, "?[REDACTED]");
   }
   // A bare username is often a token (https://<token>@host), so the whole
   // userinfo goes, not just the password.

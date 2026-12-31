@@ -573,6 +573,57 @@ test("scrubCredentialAssignments: bare fragments (no scheme URL) lose credential
   assert.ok(!scrubCredentialAssignments("next=%252Freset%253Fcode%253DSECRET").includes("SECRET"));
 });
 
+test("redactUrl: a password containing `@` is fully hidden when the URL cannot be parsed", () => {
+  const password = "p@SECRET";
+  // `new URL` rejects both: the port is out of range, or the host is invalid.
+  const badPort = (pw: string) => `wss://user:${pw}@host.example:99999/x`;
+  const badHost = `https://user:${password}@%zz/x`;
+  assert.throws(() => new URL(badPort(password)));
+  assert.throws(() => new URL(badHost));
+  assert.equal(redactUrl(badPort(password)), "wss://REDACTED@host.example:99999/x");
+  assert.equal(redactUrl(badHost), "https://REDACTED@%zz/x");
+  assert.equal(redactUrl(badPort("a@b@SECRET")), "wss://REDACTED@host.example:99999/x");
+  assert.equal(redactUrl(`${badPort(password)}?token=abc123`), "wss://REDACTED@host.example:99999/x?[REDACTED]");
+  assert.equal(
+    redactUrlsInText(`connect ${badPort(password)} failed`),
+    "connect wss://REDACTED@host.example:99999/x failed"
+  );
+  // With no `/` before the query or fragment, an `@` in a value must not
+  // stretch the userinfo match over the `?`/`#` and print what follows.
+  for (const tail of ["?token=abc@SECRET", "#access_token=abc@SECRET"]) {
+    const noPath = `wss://user:pw@host.example:99999${tail}`;
+    assert.throws(() => new URL(noPath));
+    assert.equal(redactUrl(noPath), "wss://REDACTED@host.example:99999?[REDACTED]");
+    assert.equal(redactUrl(`https://user:pw@%zz${tail}`), "https://REDACTED@%zz?[REDACTED]");
+    assert.equal(
+      redactUrlsInText(`connect ${noPath} failed`),
+      "connect wss://REDACTED@host.example:99999?[REDACTED] failed"
+    );
+  }
+  // A password with `?` or `#` and no raw `@` is still hidden whole.
+  for (const pw of ["p?SECRET", "p#SECRET"]) {
+    assert.equal(redactUrl(badPort(pw)), "wss://REDACTED@host.example:99999/x");
+  }
+  // Nor may the match cross a later `?`/`#` to reach an `@` in a value, when
+  // there is no `@` before the first one.
+  for (const pw of ["p?w", "p#w"]) {
+    const noPath = `wss://user:${pw}@host.example:99999?token=abc@SECRET`;
+    assert.throws(() => new URL(noPath));
+    assert.equal(redactUrl(noPath), "wss://REDACTED@host.example:99999?[REDACTED]");
+    assert.equal(
+      redactUrlsInText(`connect ${noPath} failed`),
+      "connect wss://REDACTED@host.example:99999?[REDACTED] failed"
+    );
+  }
+  const noUserinfo = "wss://host.example:99999?email=me@x.com#access_token=abc@SECRET";
+  assert.throws(() => new URL(noUserinfo));
+  assert.ok(!redactUrl(noUserinfo).includes("SECRET"), redactUrl(noUserinfo));
+  // An `@` in the path only is not userinfo.
+  assert.equal(redactUrl("https://host.example:99999/a@b"), "https://host.example:99999/a@b");
+  // The same password in a URL that does parse.
+  assert.equal(redactUrl(`https://user:${password}@host.example/`), "https://REDACTED@host.example/");
+});
+
 test("redactUrlsInText: credentials after a `)` or `'` inside the URL are still redacted", () => {
   const wiki = redactUrlsInText("failed (at https://en.wikipedia.org/wiki/Foo_(bar)?token=SECRET)");
   assert.ok(!wiki.includes("SECRET"), wiki);
