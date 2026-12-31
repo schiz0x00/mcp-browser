@@ -55,6 +55,24 @@ test("YAML overlay: rejects nested tables (env is a flat namespace)", () => {
   assert.throws(() => applyYamlOverlayFromString("tls:\n  enabled: true\n"), /nested tables are not supported/);
 });
 
+test("YAML overlay: a key with surrounding whitespace is named and nothing is applied", () => {
+  for (const [bad, value] of [
+    [" P5_YAML_WS", "1"],
+    ["P5_YAML_WS ", "1"],
+    ["\tP5_YAML_WS\n", "1"],
+    [" P5_YAML_WS", "null"],
+  ] as const) {
+    withEnv({ P5_YAML_OK: undefined, P5_YAML_WS: undefined, [bad]: undefined }, () => {
+      // JSON.stringify gives a double-quoted YAML key with the whitespace intact.
+      assert.throws(() => applyYamlOverlayFromString(`P5_YAML_OK: early\n${JSON.stringify(bad)}: ${value}\n`), {
+        message: `config key "${bad}" has surrounding whitespace`,
+      });
+      assert.equal(process.env.P5_YAML_OK, undefined, "keys before the bad one must not have been applied");
+      assert.equal(process.env[bad], undefined);
+    });
+  }
+});
+
 test("YAML overlay: rejects a top-level array/scalar (must be a map)", () => {
   assert.throws(() => applyYamlOverlayFromString("- one\n- two\n"), /must be a top-level YAML map/);
 });

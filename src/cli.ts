@@ -189,6 +189,7 @@ export function applyYamlOverlayFromString(raw: string): string[] {
   const entries = Object.entries(doc as Record<string, unknown>);
   // Validate the whole file before applying any of it.
   for (const [key, value] of entries) {
+    if (key !== key.trim()) throw new Error(`config key "${key}" has surrounding whitespace`);
     if (value !== null && typeof value === "object") {
       throw new Error(`config key "${key}" must be a scalar (string/number/boolean); nested tables are not supported`);
     }
