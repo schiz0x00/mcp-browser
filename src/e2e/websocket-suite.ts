@@ -1,6 +1,7 @@
 // get_websocket_messages end to end. Run once with the guard routing page
 // WebSockets (websocket.test.ts) and once with native ones
-// (websocket-unrouted.test.ts): capture must work the same either way.
+// (websocket-unrouted.test.ts). Capture should match, except for binary
+// messages the page sends over a routed socket.
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { startHarness } from "./harness";
@@ -66,15 +67,25 @@ export async function websocketSuite(t: TestContext, env: Record<string, string>
   await t.test("binary messages show only their size, long text is truncated", async () => {
     const since = (await read()).messages.at(-1)?.id ?? 0;
     await evaluate(`window.sock.send(new Uint8Array([1, 2, 3, 4, 5])); window.sock.send("x".repeat(10000))`);
-    const result = await until("both echoes", (r) => r.messages.length === 4, { since });
-    const binary = result.messages.filter((m) => m.type === "binary");
-    assert.deepEqual(
-      binary.map((m) => [m.sizeBytes, m.text]),
-      [
-        [5, undefined],
-        [5, undefined],
-      ]
+    const of = (r: WebSocketResult, direction: string, type: string) =>
+      r.messages.filter((m) => m.direction === direction && m.type === type);
+    // A routed socket resends the page's bytes as a Blob, and Chromium is not
+    // expected to report a sent Blob: only native sockets must list it.
+    const binaryDirections = routed ? ["received"] : ["sent", "received"];
+    const result = await until(
+      "both echoes",
+      (r) =>
+        of(r, "sent", "text").length === 1 &&
+        of(r, "received", "text").length === 1 &&
+        binaryDirections.every((direction) => of(r, direction, "binary").length === 1),
+      { since }
     );
+    for (const direction of binaryDirections) {
+      assert.deepEqual(
+        of(result, direction, "binary").map((m) => [m.sizeBytes, m.text]),
+        [[5, undefined]]
+      );
+    }
     const long = result.messages.filter((m) => m.type === "text");
     assert.equal(long.length, 2);
     for (const message of long) {
