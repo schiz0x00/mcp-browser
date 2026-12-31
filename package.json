@@ -57,7 +57,7 @@
     "prepack": "pnpm run build:publish"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^4.22.3",
     "js-yaml": "^5.5.1",
     "pino": "^10.4.0",
