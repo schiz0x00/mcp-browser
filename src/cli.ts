@@ -11,7 +11,7 @@
 import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
 import { CORE_SCHEMA, loadAll as yamlLoadAll, mapTag } from "js-yaml";
-import { isKnownEnvName } from "./env-names";
+import { isKnownEnvName, suggestEnvName } from "./env-names";
 import { redactUrl } from "./redact";
 import { VERSION } from "./version";
 
@@ -231,6 +231,22 @@ function main(): void {
     }
   }
 
+  // A key nothing reads is almost always a typo, and a typo'd restriction
+  // (URL_ALLOWLISTS, allow_evaluate) must not silently do nothing. Checked
+  // before config.ts loads: the typo may be why loading would fail (API_KYE).
+  const unknown = overlayKeys.filter((key) => !isKnownEnvName(key));
+  if (unknown.length > 0) {
+    const listed = unknown.map((key) => {
+      const suggestion = suggestEnvName(key);
+      return suggestion === undefined ? key : `${key} (did you mean ${suggestion}?)`;
+    });
+    process.stderr.write(
+      `[mcp-browser] unknown key(s) in --config ${args.config}: ${listed.join(", ")} ` +
+        `(keys are environment variable names, see .env.example)\n`
+    );
+    process.exit(1);
+  }
+
   // Must be in the environment before config.ts is first loaded: it selects
   // the transport (no API key in stdio mode) and logger.ts routes logs to
   // stderr for it (stdout is reserved for JSON-RPC).
@@ -240,17 +256,6 @@ function main(): void {
   // Order matters: any YAML overlay above must have populated env already.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { config } = require("./config") as typeof import("./config");
-
-  // A key nothing reads is almost always a typo, and a typo'd restriction
-  // (URL_ALLOWLISTS, allow_evaluate) must not silently do nothing.
-  const unknown = overlayKeys.filter((key) => !isKnownEnvName(key));
-  if (unknown.length > 0) {
-    process.stderr.write(
-      `[mcp-browser] unknown key(s) in --config ${args.config}: ${unknown.join(", ")} ` +
-        `(keys are environment variable names, see .env.example)\n`
-    );
-    process.exit(1);
-  }
 
   if (args["print-config"]) {
     const redacted = { ...config, apiKey: config.apiKey ? "[REDACTED]" : "", cdpUrl: redactUrl(config.cdpUrl) };

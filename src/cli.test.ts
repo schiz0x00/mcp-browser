@@ -382,3 +382,60 @@ test("formatYamlError: reasons that insert file text keep only their fixed part"
     assert.equal(formatYamlError({ reason }), `YAML parse error: ${fixed}`);
   }
 });
+
+test("cli: unknown config keys are listed in file order, each with its closest setting", () => {
+  const file = configFile("URL_ALLOWLISTS:\nFOO_BAR: x\nMAX_TASB: 3\nOBSURA_IMAGE: y\nallowEvaluate: true\n");
+  const result = cli(["--validate-config", "--config", file], { API_KEY: KEY });
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(
+    result.stderr,
+    `[mcp-browser] unknown key(s) in --config ${file}: ` +
+      "URL_ALLOWLISTS (did you mean URL_ALLOWLIST?), FOO_BAR, MAX_TASB (did you mean MAX_TABS?), " +
+      "OBSURA_IMAGE (did you mean OBSCURA_IMAGE?), allowEvaluate (did you mean ALLOW_EVALUATE?) " +
+      "(keys are environment variable names, see .env.example)\n"
+  );
+});
+
+test("cli: a misspelled config key is reported ahead of the config error it causes", () => {
+  const value = "typo-secret-value-must-not-be-printed-0000";
+  const cases: [string, Record<string, string>, string][] = [
+    [`API_KYE: ${value}\n`, {}, "API_KYE (did you mean API_KEY?)"],
+    ["URL_ALOWLIST: example.com\nPORT: 70000\n", { API_KEY: KEY }, "URL_ALOWLIST (did you mean URL_ALLOWLIST?)"],
+    // A near miss is only named, never applied as the real setting.
+    ["port: 70000\n", { API_KEY: KEY }, "port (did you mean PORT?)"],
+  ];
+  for (const [contents, env, listed] of cases) {
+    const file = configFile(contents);
+    const result = cli(["--validate-config", "--config", file], env);
+    assert.equal(result.code, 1, contents);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      `[mcp-browser] unknown key(s) in --config ${file}: ${listed} ` +
+        "(keys are environment variable names, see .env.example)\n"
+    );
+    assert.ok(!result.stderr.includes(value), "a config value must never be printed");
+  }
+});
+
+test("cli: odd unknown config keys are reported bare without crashing", () => {
+  for (const key of ["__proto__", "constructor", "123", ""]) {
+    const file = configFile(`"${key}": x\n`);
+    const result = cli(["--validate-config", "--config", file], { API_KEY: KEY });
+    assert.equal(result.code, 1, key);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      `[mcp-browser] unknown key(s) in --config ${file}: ${key} (keys are environment variable names, see .env.example)\n`
+    );
+  }
+});
+
+test("cli: unknown-key check ignores the environment and leaves bad known values to config", () => {
+  const file = configFile("PORT: 70000\n");
+  const result = cli(["--validate-config", "--config", file], { API_KEY: KEY, URL_ALLOWLISTS: "x" });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /PORT must be an integer between 1 and 65535/);
+  assert.doesNotMatch(result.stderr, /unknown key/);
+});

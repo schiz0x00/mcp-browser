@@ -1,6 +1,7 @@
-// The setting names. Kept free of side effects (no ./config import, no
-// process.env) so the CLI can check a name while reporting a broken config
-// file.
+// The setting names, and "did you mean" matching for misspelled ones. Kept
+// free of side effects (no ./config import, no process.env) so the CLI can
+// check a config file's keys before config loading can fail on them, and
+// check a name while reporting a broken config file.
 
 /** Every variable config.ts reads; its readers only accept these names. */
 export const ENV_NAMES = [
@@ -63,9 +64,49 @@ const EXTERNAL_ENV = [
   "OTEL_EXPORTER_OTLP_ENDPOINT",
 ];
 
+// Order matters: an equally close suggestion goes to the earlier name.
 const ALL_NAMES: readonly string[] = [...ENV_NAMES, ...EXTERNAL_ENV];
 
 /** Is `name` a variable this server (or its bundled deployment) uses? */
 export function isKnownEnvName(name: string): boolean {
   return ALL_NAMES.includes(name);
+}
+
+/** Case and word separators don't count: allowEvaluate is ALLOW_EVALUATE. */
+function normalize(name: string): string {
+  return name.toUpperCase().replace(/[_\-\s]/g, "");
+}
+
+/** Edit distance where insert, delete, substitute and adjacent swap each
+ * cost 1 (optimal string alignment). */
+function editDistance(a: string, b: string): number {
+  const d = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    d.push([i]);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** The setting a misspelled name was probably meant to be, if any is close.
+ * Short names tolerate one edit, longer ones two. */
+export function suggestEnvName(name: string): string | undefined {
+  const typed = normalize(name);
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const candidate of ALL_NAMES) {
+    const target = normalize(candidate);
+    const distance = editDistance(typed, target);
+    if (distance <= (target.length <= 5 ? 1 : 2) && distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
