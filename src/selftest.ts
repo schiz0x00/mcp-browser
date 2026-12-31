@@ -16,7 +16,7 @@ process.env.LOG_LEVEL = "silent";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   assertUrlAllowed,
   cdpConnectErrorMessage,
@@ -91,7 +91,7 @@ import { REDACT_PATHS } from "./logger";
 import pino from "pino";
 import { Writable } from "node:stream";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { rateLimited, rateBucketCount } from "./server";
 import { cleanErrorMessage, stringifyEvaluateResult } from "./tools";
 
@@ -876,6 +876,24 @@ test("every variable config.ts reads is documented in .env.example", () => {
 
 test("env-names.ts lists exactly the variables config.ts reads", () => {
   assert.deepEqual([...ENV_NAMES].sort(), configEnvNames());
+});
+
+test("every variable the server reads from process.env is documented in .env.example", () => {
+  // Literal accesses only; config.ts's read(name) calls are covered above.
+  const src = join(__dirname, "..", "src");
+  const notServer = ["selftest.ts", "test-env.ts", "gen-tool-docs.ts"];
+  const names = new Set<string>();
+  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+    if (file.startsWith(`e2e${sep}`) || notServer.includes(file)) continue;
+    const text = readFileSync(join(src, file), "utf8");
+    for (const m of text.matchAll(/process\.env(?:\.(\w+)|\[(["'])(\w+)\2\])/g)) names.add(m[1] ?? m[3]);
+  }
+  // Guards against a broken path or pattern passing by finding nothing.
+  for (const name of ["OTEL_EXPORTER_OTLP_ENDPOINT", "API_KEY"]) assert.ok(names.has(name), `scan missed ${name}`);
+  const documented = new Set(documentedEnvNames());
+  const undocumented = [...names].filter((name) => !documented.has(name)).sort();
+  assert.deepEqual(undocumented, [], `add to .env.example with a short explanation: ${undocumented.join(", ")}`);
 });
 
 test("hostAllowedBySuffix: a trailing dot is the same host", () => {
