@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyYamlOverlayFromString } from "./cli";
+import { applyYamlOverlayFromString, formatYamlError } from "./cli";
 import * as metrics from "./metrics";
 
 function withEnv(patch: Record<string, string | undefined>, fn: () => void): void {
@@ -265,4 +265,60 @@ test("cli: --config fills unset keys, the environment wins, unknown keys are rej
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /failed to load --config/);
   assert.equal(cli(["--validate-config", "--config="], { API_KEY: KEY }).code, 1);
+});
+
+// js-yaml quotes file text in some of its reasons, and an unquoted secret that
+// starts with `*` or `!` is exactly what ends up quoted.
+const leakyYaml: [yaml: string, where: string, reason: string][] = [
+  ["API_KEY: *sekret\n", "line 1, column 11", "unidentified alias"],
+  ["API_KEY: !sekret x\n", "line 1, column 10", "unknown scalar tag"],
+  ["API_KEY: !sekret [x]\n", "line 1, column 10", "unknown sequence tag"],
+  ["API_KEY: !sekret {a: b}\n", "line 1, column 10", "unknown mapping tag"],
+  ["API_KEY: !sek!ret x\n", "line 1, column 18", "undeclared tag handle"],
+  ["API_KEY: !sek^ret x\n", "line 1, column 18", "tag name cannot contain such characters"],
+  ["API_KEY: !<sek^ret> x\n", "line 1, column 20", "tag name cannot contain such characters"],
+  [
+    "%TAG !sek! tag:a,1:\n%TAG !sek! tag:b,1:\n---\nA: 1\n",
+    "line 3, column 1",
+    "there is a previously declared suffix",
+  ],
+];
+
+for (const [yaml, where, reason] of leakyYaml) {
+  test(`cli: a YAML parse error prints no file text: ${yaml.trim()}`, () => {
+    const file = configFile(yaml);
+    const result = cli(["--validate-config", "--config", file]);
+    assert.equal(result.code, 1);
+    // The temp path is random, so take it out before looking for the secret.
+    const stderr = result.stderr.replace(file, "<config>");
+    assert.equal(stderr, `[mcp-browser] failed to load --config <config>: YAML parse error at ${where}: ${reason}\n`);
+    assert.doesNotMatch(stderr, /sek|ret/);
+  });
+}
+
+test("formatYamlError: an unknown reason or a plain Error is never echoed", () => {
+  const unknown = { reason: 'some new reason quoting "hunter2"', mark: { line: 2, column: 4 } };
+  assert.equal(formatYamlError(unknown), "YAML parse error at line 3, column 5: invalid YAML");
+  assert.equal(formatYamlError({ reason: unknown.reason }), "YAML parse error: invalid YAML");
+  assert.equal(formatYamlError(new Error("boom near hunter2")), "YAML parse error");
+  assert.equal(formatYamlError("boom near hunter2"), "YAML parse error");
+});
+
+test("formatYamlError: common syntax errors keep their specific reason", () => {
+  assert.throws(() => applyYamlOverlayFromString('A: "a\\qb"\n'), {
+    message: "YAML parse error at line 1, column 7: unknown escape sequence",
+  });
+  assert.throws(() => applyYamlOverlayFromString("A: 1\nA: 2\n"), { message: /: duplicated mapping key$/ });
+  assert.throws(() => applyYamlOverlayFromString("A: [unclosed"), {
+    message: /: unexpected end of the stream within a flow collection$/,
+  });
+});
+
+test("formatYamlError: reasons that insert file text keep only their fixed part", () => {
+  for (const [reason, fixed] of [
+    ['recursive alias "hunter2" is not supported for tag x because it uses finalize()', "recursive alias"],
+    ["cannot resolve a node with !<hunter2> explicit tag", "cannot resolve a node"],
+  ]) {
+    assert.equal(formatYamlError({ reason }), `YAML parse error: ${fixed}`);
+  }
 });
