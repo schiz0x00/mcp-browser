@@ -8,7 +8,7 @@
 //   2. process.env is authoritative for every config key.
 //   3. --config <yaml> fills in keys not present in the environment.
 
-import { parseArgs } from "node:util";
+import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readFileSync } from "node:fs";
 import { CORE_SCHEMA, loadAll as yamlLoadAll, mapTag } from "js-yaml";
 import { isKnownEnvName, suggestEnvName } from "./env-names";
@@ -41,19 +41,65 @@ Options:
 Env vars are documented in .env.example.`;
 }
 
+const OPTIONS = {
+  config: { type: "string" },
+  "print-config": { type: "boolean" },
+  "validate-config": { type: "boolean" },
+  stdio: { type: "boolean" },
+  version: { type: "boolean", short: "v" },
+  help: { type: "boolean", short: "h" },
+} satisfies ParseArgsConfig["options"];
+
 function parse(): Args {
-  const { values } = parseArgs({
-    options: {
-      config: { type: "string" },
-      "print-config": { type: "boolean" },
-      "validate-config": { type: "boolean" },
-      stdio: { type: "boolean" },
-      version: { type: "boolean", short: "v" },
-      help: { type: "boolean", short: "h" },
-    },
-    strict: true,
-  });
+  const { values } = parseArgs({ options: OPTIONS, strict: true });
   return values as Args;
+}
+
+/** Edit distance where insert, delete, substitute and adjacent swap each
+ * cost 1 (optimal string alignment). */
+function editDistance(a: string, b: string): number {
+  const d = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    d.push([i]);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** The long option a mistyped name (without "--") was probably meant to be.
+ * Short option names tolerate one edit, longer ones two; ties go to
+ * declaration order. Exported for tests. */
+export function suggestOption(name: string): string | undefined {
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const option of Object.keys(OPTIONS)) {
+    const distance = editDistance(name.toLowerCase(), option);
+    if (distance <= (option.length <= 5 ? 1 : 2) && distance < bestDistance) {
+      best = option;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** Extra line for an unknown-option error, or "" when there is nothing to
+ * suggest. Never includes what the user typed after "=". */
+function suggestionLine(err: unknown): string {
+  if ((err as NodeJS.ErrnoException).code !== "ERR_PARSE_ARGS_UNKNOWN_OPTION") return "";
+  // Lenient re-parse: the first unknown token is the one the error reports.
+  const { tokens } = parseArgs({ options: OPTIONS, strict: false, tokens: true });
+  for (const token of tokens) {
+    if (token.kind !== "option" || Object.hasOwn(OPTIONS, token.name)) continue;
+    const suggestion = token.rawName.startsWith("--") ? suggestOption(token.name) : undefined;
+    return suggestion === undefined ? "" : `\nDid you mean --${suggestion}?`;
+  }
+  return "";
 }
 
 // Flat map YAML → env. Nested tables are rejected — env is a flat namespace,
@@ -207,7 +253,7 @@ function main(): void {
   try {
     args = parse();
   } catch (err) {
-    process.stderr.write(`${(err as Error).message}\n\n${usage()}\n`);
+    process.stderr.write(`${(err as Error).message}${suggestionLine(err)}\n\n${usage()}\n`);
     process.exit(2);
   }
 

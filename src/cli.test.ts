@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyYamlOverlayFromString, formatYamlError } from "./cli";
+import { applyYamlOverlayFromString, formatYamlError, suggestOption } from "./cli";
 import * as metrics from "./metrics";
 
 function withEnv(patch: Record<string, string | undefined>, fn: () => void): void {
@@ -235,6 +235,78 @@ test("cli: --version, --help and unknown flags", () => {
   const unknown = cli(["--nope"]);
   assert.equal(unknown.code, 2);
   assert.match(unknown.stderr, /--nope/);
+});
+
+test("suggestOption: one edit for short names, two for longer ones, case-insensitive", () => {
+  const cases: [string, string | undefined][] = [
+    ["confg", "config"],
+    ["cnfg", "config"], // two edits, long name
+    ["cfg", undefined], // three edits
+    ["sdtio", "stdio"], // adjacent swap counts as one edit
+    ["hlep", "help"],
+    ["hlp", "help"],
+    ["hl", undefined], // two edits, short name
+    ["CONFG", "config"],
+    ["print-confg", "print-config"],
+    ["validate-confg", "validate-config"],
+    ["nope", undefined],
+    ["verbose", undefined],
+    ["port", undefined],
+    ["__proto__", undefined],
+    ["constructor", undefined],
+    ["", undefined],
+  ];
+  for (const [name, expected] of cases) assert.equal(suggestOption(name), expected, name);
+});
+
+test("cli: a mistyped long option gets a suggestion before the usage text", () => {
+  const usage = cli(["--help"]).stdout;
+  const cases: [string[], string, string][] = [
+    [["--confg", "x.yaml"], "--confg", "--config"],
+    [["--confg=s3cr3t-value"], "--confg", "--config"],
+    [["--sdtio"], "--sdtio", "--stdio"],
+    [["--hlep"], "--hlep", "--help"],
+    [["--print-confg"], "--print-confg", "--print-config"],
+    [["--validate-confg"], "--validate-confg", "--validate-config"],
+    // Only the first unknown option, the one Node reports, is considered.
+    [["--stdio", "--hlep", "--sdtio"], "--hlep", "--help"],
+  ];
+  for (const [args, typed, suggestion] of cases) {
+    const result = cli(args);
+    assert.equal(result.code, 2, args.join(" "));
+    assert.equal(result.stdout, "");
+    const [message] = result.stderr.split("\n");
+    assert.ok(message.startsWith(`Unknown option '${typed}'`), result.stderr);
+    assert.equal(result.stderr, `${message}\nDid you mean ${suggestion}?\n\n${usage}`);
+    assert.ok(!result.stderr.includes("s3cr3t-value"), "the =value must not be echoed");
+  }
+});
+
+test("cli: parse errors without a close long option keep the plain message and usage", () => {
+  const usage = cli(["--help"]).stdout;
+  const cases = [
+    ["--nope"],
+    ["--verbose"],
+    ["--port"],
+    ["--nope", "--confg"],
+    ["-x"],
+    ["-config"],
+    ["-x", "--confg"],
+    ["--__proto__"],
+    ["--__proto__=x"],
+    ["--constructor"],
+    ["--config"],
+    ["--stdio=1"],
+    ["confg"],
+    ["confg", "--confg"],
+  ];
+  for (const args of cases) {
+    const result = cli(args);
+    assert.equal(result.code, 2, args.join(" "));
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.endsWith(`\n\n${usage}`), result.stderr);
+    assert.ok(!result.stderr.includes("Did you mean"), result.stderr);
+  }
 });
 
 test("cli: --stdio with OTEL_EXPORTER_OTLP_ENDPOINT but no optional packages warns and still serves", () => {
