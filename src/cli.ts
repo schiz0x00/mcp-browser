@@ -11,7 +11,7 @@
 import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
 import { loadAll as yamlLoadAll } from "js-yaml";
-import { redactUrl, redactUrlsInText } from "./redact";
+import { redactUrl } from "./redact";
 import { VERSION } from "./version";
 
 interface Args {
@@ -63,21 +63,94 @@ export function applyYamlOverlay(path: string): string[] {
   return applyYamlOverlayFromString(raw);
 }
 
-/** Format a YAML parse failure WITHOUT its snippet: js-yaml's error
- * message embeds lines around the error position, which in a config
- * file can include an API_KEY or credentialed CDP_URL line — and this
- * message goes to stderr (container/CI logs). Reason + line/column
- * only, URLs redacted like every other startup error. */
+// The fixed part of each js-yaml parse reason, up to where it inserts file text.
+const SAFE_YAML_REASONS = [
+  // Indentation, tabs and layout.
+  "bad indentation of a mapping entry",
+  "bad indentation of a sequence entry",
+  "deficient indentation",
+  "tab characters must not be used in indentation",
+  "a line break is expected",
+  "a whitespace character is expected after the key-value separator within a block mapping",
+  "end of the stream or a document separator is expected",
+  "directives end mark is expected",
+  "can not read a document",
+  // Mappings and flow collections.
+  "duplicated mapping key",
+  "expected ':' after a mapping key",
+  "can not read a block mapping entry; a multiline key may not be an implicit key",
+  "missed comma between flow collection entries",
+  "expected the node content, but found ','",
+  "unexpected end of the stream within a flow collection",
+  "incomplete mapping pair in event stream",
+  // Quoted and block scalars.
+  "unexpected end of the stream within a single quoted scalar",
+  "unexpected end of the stream within a double quoted scalar",
+  "unexpected end of the document within a single quoted scalar",
+  "unexpected end of the document within a double quoted scalar",
+  "unknown escape sequence",
+  "expected hexadecimal character",
+  "expected valid JSON character",
+  "the stream contains non-printable characters",
+  "repeat of a chomping mode identifier",
+  "repeat of an indentation width identifier",
+  "bad explicit indentation width of a block scalar; it cannot be less than one",
+  // Anchors and aliases.
+  "unidentified alias",
+  "recursive alias",
+  "duplication of an anchor property",
+  "name of an anchor node must contain at least one character",
+  "name of an alias node must contain at least one character",
+  "alias node should not have any properties",
+  // Tags and directives.
+  "unknown scalar tag",
+  "unknown sequence tag",
+  "unknown mapping tag",
+  "undeclared tag handle",
+  "tag name cannot contain such characters",
+  "named tag handle cannot contain such characters",
+  "tag suffix cannot contain exclamation marks",
+  "tag suffix cannot contain flow indicator characters",
+  "unexpected end of the stream within a verbatim tag",
+  "duplication of a tag property",
+  "there is a previously declared suffix",
+  "directive name must not be less than one character in length",
+  "duplication of %YAML directive",
+  "YAML directive accepts exactly one argument",
+  "ill-formed argument of the YAML directive",
+  "unacceptable YAML version of the document",
+  "TAG directive accepts exactly two arguments",
+  "ill-formed tag handle (first argument) of the TAG directive",
+  "ill-formed tag prefix (second argument) of the TAG directive",
+  // Typed values, merges and limits.
+  "cannot resolve a node",
+  "cannot resolve a pairs item",
+  "cannot resolve a set item",
+  "cannot resolve an ordered map item",
+  "duplicate key in ordered map",
+  "object-based map does not support complex keys",
+  "cannot merge mappings; the provided source object is unacceptable",
+  "abnormal merge sequence size",
+  "merge keys exceeded maxTotalMergeKeys",
+  "aliases exceeded maxAliases",
+  "nesting exceeded maxDepth",
+];
+
+/** Format a YAML parse failure using only text from this file, plus
+ * line/column. js-yaml's message embeds lines around the error, and many
+ * of its reasons quote aliases or tags — either can be an API_KEY, and this
+ * message goes to stderr (container/CI logs). So a reason only selects a
+ * phrase from SAFE_YAML_REASONS; an unrecognised one is never printed. */
 export function formatYamlError(err: unknown): string {
   const e = err as { reason?: unknown; mark?: { line?: unknown; column?: unknown } };
-  if (typeof e?.reason === "string") {
-    const where =
-      typeof e.mark?.line === "number" && typeof e.mark?.column === "number"
-        ? ` at line ${e.mark.line + 1}, column ${e.mark.column + 1}`
-        : "";
-    return redactUrlsInText(`YAML parse error${where}: ${e.reason}`);
-  }
-  return redactUrlsInText(err instanceof Error ? (err.message.split("\n")[0] ?? "") : String(err));
+  const reason = e?.reason;
+  if (typeof reason !== "string") return "YAML parse error";
+  const where =
+    typeof e.mark?.line === "number" && typeof e.mark?.column === "number"
+      ? ` at line ${e.mark.line + 1}, column ${e.mark.column + 1}`
+      : "";
+  const safe = SAFE_YAML_REASONS.find((phrase) => reason.startsWith(phrase));
+  return `YAML parse error${where}: ${safe ?? "invalid YAML"}`;
 }
 
 /** Applies the overlay to process.env; returns every key the file set or
