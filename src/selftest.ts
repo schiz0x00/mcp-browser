@@ -16,7 +16,7 @@ process.env.LOG_LEVEL = "silent";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   assertUrlAllowed,
   cdpConnectErrorMessage,
@@ -47,6 +47,7 @@ import {
   isKnownEnvName,
   configEnvNames,
 } from "./config";
+import { ENV_NAMES } from "./env-names";
 import {
   boundRunSteps,
   buildHar,
@@ -90,7 +91,7 @@ import { REDACT_PATHS } from "./logger";
 import pino from "pino";
 import { Writable } from "node:stream";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { rateLimited, rateBucketCount } from "./server";
 import { cleanErrorMessage, stringifyEvaluateResult } from "./tools";
 
@@ -572,6 +573,57 @@ test("scrubCredentialAssignments: bare fragments (no scheme URL) lose credential
   assert.ok(!scrubCredentialAssignments("next=%252Freset%253Fcode%253DSECRET").includes("SECRET"));
 });
 
+test("redactUrl: a password containing `@` is fully hidden when the URL cannot be parsed", () => {
+  const password = "p@SECRET";
+  // `new URL` rejects both: the port is out of range, or the host is invalid.
+  const badPort = (pw: string) => `wss://user:${pw}@host.example:99999/x`;
+  const badHost = `https://user:${password}@%zz/x`;
+  assert.throws(() => new URL(badPort(password)));
+  assert.throws(() => new URL(badHost));
+  assert.equal(redactUrl(badPort(password)), "wss://REDACTED@host.example:99999/x");
+  assert.equal(redactUrl(badHost), "https://REDACTED@%zz/x");
+  assert.equal(redactUrl(badPort("a@b@SECRET")), "wss://REDACTED@host.example:99999/x");
+  assert.equal(redactUrl(`${badPort(password)}?token=abc123`), "wss://REDACTED@host.example:99999/x?[REDACTED]");
+  assert.equal(
+    redactUrlsInText(`connect ${badPort(password)} failed`),
+    "connect wss://REDACTED@host.example:99999/x failed"
+  );
+  // With no `/` before the query or fragment, an `@` in a value must not
+  // stretch the userinfo match over the `?`/`#` and print what follows.
+  for (const tail of ["?token=abc@SECRET", "#access_token=abc@SECRET"]) {
+    const noPath = `wss://user:pw@host.example:99999${tail}`;
+    assert.throws(() => new URL(noPath));
+    assert.equal(redactUrl(noPath), "wss://REDACTED@host.example:99999?[REDACTED]");
+    assert.equal(redactUrl(`https://user:pw@%zz${tail}`), "https://REDACTED@%zz?[REDACTED]");
+    assert.equal(
+      redactUrlsInText(`connect ${noPath} failed`),
+      "connect wss://REDACTED@host.example:99999?[REDACTED] failed"
+    );
+  }
+  // A password with `?` or `#` and no raw `@` is still hidden whole.
+  for (const pw of ["p?SECRET", "p#SECRET"]) {
+    assert.equal(redactUrl(badPort(pw)), "wss://REDACTED@host.example:99999/x");
+  }
+  // Nor may the match cross a later `?`/`#` to reach an `@` in a value, when
+  // there is no `@` before the first one.
+  for (const pw of ["p?w", "p#w"]) {
+    const noPath = `wss://user:${pw}@host.example:99999?token=abc@SECRET`;
+    assert.throws(() => new URL(noPath));
+    assert.equal(redactUrl(noPath), "wss://REDACTED@host.example:99999?[REDACTED]");
+    assert.equal(
+      redactUrlsInText(`connect ${noPath} failed`),
+      "connect wss://REDACTED@host.example:99999?[REDACTED] failed"
+    );
+  }
+  const noUserinfo = "wss://host.example:99999?email=me@x.com#access_token=abc@SECRET";
+  assert.throws(() => new URL(noUserinfo));
+  assert.ok(!redactUrl(noUserinfo).includes("SECRET"), redactUrl(noUserinfo));
+  // An `@` in the path only is not userinfo.
+  assert.equal(redactUrl("https://host.example:99999/a@b"), "https://host.example:99999/a@b");
+  // The same password in a URL that does parse.
+  assert.equal(redactUrl(`https://user:${password}@host.example/`), "https://REDACTED@host.example/");
+});
+
 test("redactUrlsInText: credentials after a `)` or `'` inside the URL are still redacted", () => {
   const wiki = redactUrlsInText("failed (at https://en.wikipedia.org/wiki/Foo_(bar)?token=SECRET)");
   assert.ok(!wiki.includes("SECRET"), wiki);
@@ -871,6 +923,28 @@ test("every variable config.ts reads is documented in .env.example", () => {
   const documented = new Set(documentedEnvNames());
   const undocumented = configEnvNames().filter((name) => !documented.has(name));
   assert.deepEqual(undocumented, [], "add these to .env.example (and the README variable table)");
+});
+
+test("env-names.ts lists exactly the variables config.ts reads", () => {
+  assert.deepEqual([...ENV_NAMES].sort(), configEnvNames());
+});
+
+test("every variable the server reads from process.env is documented in .env.example", () => {
+  // Literal accesses only; config.ts's read(name) calls are covered above.
+  const src = join(__dirname, "..", "src");
+  const notServer = ["selftest.ts", "test-env.ts", "gen-tool-docs.ts"];
+  const names = new Set<string>();
+  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+    if (file.startsWith(`e2e${sep}`) || notServer.includes(file)) continue;
+    const text = readFileSync(join(src, file), "utf8");
+    for (const m of text.matchAll(/process\.env(?:\.(\w+)|\[(["'])(\w+)\2\])/g)) names.add(m[1] ?? m[3]);
+  }
+  // Guards against a broken path or pattern passing by finding nothing.
+  for (const name of ["OTEL_EXPORTER_OTLP_ENDPOINT", "API_KEY"]) assert.ok(names.has(name), `scan missed ${name}`);
+  const documented = new Set(documentedEnvNames());
+  const undocumented = [...names].filter((name) => !documented.has(name)).sort();
+  assert.deepEqual(undocumented, [], `add to .env.example with a short explanation: ${undocumented.join(", ")}`);
 });
 
 test("hostAllowedBySuffix: a trailing dot is the same host", () => {

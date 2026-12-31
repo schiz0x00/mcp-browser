@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyYamlOverlayFromString, formatYamlError } from "./cli";
+import { applyYamlOverlayFromString, formatYamlError, suggestOption } from "./cli";
 import * as metrics from "./metrics";
 
 function withEnv(patch: Record<string, string | undefined>, fn: () => void): void {
@@ -53,6 +53,24 @@ test("YAML overlay: booleans serialize to canonical strings config.ts parseBool 
 
 test("YAML overlay: rejects nested tables (env is a flat namespace)", () => {
   assert.throws(() => applyYamlOverlayFromString("tls:\n  enabled: true\n"), /nested tables are not supported/);
+});
+
+test("YAML overlay: a key with surrounding whitespace is named and nothing is applied", () => {
+  for (const [bad, value] of [
+    [" P5_YAML_WS", "1"],
+    ["P5_YAML_WS ", "1"],
+    ["\tP5_YAML_WS\n", "1"],
+    [" P5_YAML_WS", "null"],
+  ] as const) {
+    withEnv({ P5_YAML_OK: undefined, P5_YAML_WS: undefined, [bad]: undefined }, () => {
+      // JSON.stringify gives a double-quoted YAML key with the whitespace intact.
+      assert.throws(() => applyYamlOverlayFromString(`P5_YAML_OK: early\n${JSON.stringify(bad)}: ${value}\n`), {
+        message: `config key "${bad}" has surrounding whitespace`,
+      });
+      assert.equal(process.env.P5_YAML_OK, undefined, "keys before the bad one must not have been applied");
+      assert.equal(process.env[bad], undefined);
+    });
+  }
 });
 
 test("YAML overlay: rejects a top-level array/scalar (must be a map)", () => {
@@ -123,6 +141,53 @@ test("YAML overlay: parse errors carry no config snippet (secrets must not reach
   assert.ok(!message.includes("BROKEN"), `parse error leaked config lines: ${message}`);
 });
 
+test("YAML overlay: a repeated key is named, no value is printed, nothing is applied", () => {
+  const files = [
+    "MAX_TABS: FIRSTSECRET\nMAX_TABS: SECONDSECRET\n",
+    'MAX_TABS: FIRSTSECRET\n"MAX_TABS": SECONDSECRET\n',
+    "{MAX_TABS: FIRSTSECRET, MAX_TABS: SECONDSECRET}\n",
+    "&name MAX_TABS: FIRSTSECRET\n*name : SECONDSECRET\n",
+  ];
+  withEnv({ MAX_TABS: undefined }, () => {
+    for (const file of files) {
+      assert.throws(
+        () => applyYamlOverlayFromString(file),
+        (err: Error) => {
+          assert.match(err.message, /^YAML parse error at line 1|^YAML parse error at line 2/);
+          assert.match(err.message, /duplicated mapping key "MAX_TABS"$/);
+          assert.doesNotMatch(err.message, /SECRET/);
+          return true;
+        },
+        file
+      );
+      assert.equal(process.env.MAX_TABS, undefined);
+    }
+  });
+});
+
+test("YAML overlay: a repeated key that is not a known setting is not echoed", () => {
+  // Key text can be a value: glued to the name, reached by alias, or nested.
+  const files = [
+    "{API_KEY:GLUEDSECRET, API_KEY:GLUEDSECRET}\n",
+    "{API_KEY=GLUEDSECRET, API_KEY=GLUEDSECRET}\n",
+    "? Bearer GLUEDSECRET\n? Bearer GLUEDSECRET\n",
+    "{API_KEY-GLUEDSECRET, API_KEY-GLUEDSECRET}\n",
+    "API_KEY: &k GLUEDSECRET\n*k : a\n*k : b\n",
+    "API_KEY: {GLUEDSECRET, GLUEDSECRET}\n",
+  ];
+  for (const file of files) {
+    assert.throws(
+      () => applyYamlOverlayFromString(file),
+      (err: Error) => {
+        assert.match(err.message, /duplicated mapping key$/);
+        assert.doesNotMatch(err.message, /GLUEDSECRET/);
+        return true;
+      },
+      file
+    );
+  }
+});
+
 test("YAML overlay: an empty env value does not count as set", () => {
   withEnv({ P5_YAML_G: "" }, () => {
     applyYamlOverlayFromString("P5_YAML_G: from-file\n");
@@ -170,6 +235,78 @@ test("cli: --version, --help and unknown flags", () => {
   const unknown = cli(["--nope"]);
   assert.equal(unknown.code, 2);
   assert.match(unknown.stderr, /--nope/);
+});
+
+test("suggestOption: one edit for short names, two for longer ones, case-insensitive", () => {
+  const cases: [string, string | undefined][] = [
+    ["confg", "config"],
+    ["cnfg", "config"], // two edits, long name
+    ["cfg", undefined], // three edits
+    ["sdtio", "stdio"], // adjacent swap counts as one edit
+    ["hlep", "help"],
+    ["hlp", "help"],
+    ["hl", undefined], // two edits, short name
+    ["CONFG", "config"],
+    ["print-confg", "print-config"],
+    ["validate-confg", "validate-config"],
+    ["nope", undefined],
+    ["verbose", undefined],
+    ["port", undefined],
+    ["__proto__", undefined],
+    ["constructor", undefined],
+    ["", undefined],
+  ];
+  for (const [name, expected] of cases) assert.equal(suggestOption(name), expected, name);
+});
+
+test("cli: a mistyped long option gets a suggestion before the usage text", () => {
+  const usage = cli(["--help"]).stdout;
+  const cases: [string[], string, string][] = [
+    [["--confg", "x.yaml"], "--confg", "--config"],
+    [["--confg=s3cr3t-value"], "--confg", "--config"],
+    [["--sdtio"], "--sdtio", "--stdio"],
+    [["--hlep"], "--hlep", "--help"],
+    [["--print-confg"], "--print-confg", "--print-config"],
+    [["--validate-confg"], "--validate-confg", "--validate-config"],
+    // Only the first unknown option, the one Node reports, is considered.
+    [["--stdio", "--hlep", "--sdtio"], "--hlep", "--help"],
+  ];
+  for (const [args, typed, suggestion] of cases) {
+    const result = cli(args);
+    assert.equal(result.code, 2, args.join(" "));
+    assert.equal(result.stdout, "");
+    const [message] = result.stderr.split("\n");
+    assert.ok(message.startsWith(`Unknown option '${typed}'`), result.stderr);
+    assert.equal(result.stderr, `${message}\nDid you mean ${suggestion}?\n\n${usage}`);
+    assert.ok(!result.stderr.includes("s3cr3t-value"), "the =value must not be echoed");
+  }
+});
+
+test("cli: parse errors without a close long option keep the plain message and usage", () => {
+  const usage = cli(["--help"]).stdout;
+  const cases = [
+    ["--nope"],
+    ["--verbose"],
+    ["--port"],
+    ["--nope", "--confg"],
+    ["-x"],
+    ["-config"],
+    ["-x", "--confg"],
+    ["--__proto__"],
+    ["--__proto__=x"],
+    ["--constructor"],
+    ["--config"],
+    ["--stdio=1"],
+    ["confg"],
+    ["confg", "--confg"],
+  ];
+  for (const args of cases) {
+    const result = cli(args);
+    assert.equal(result.code, 2, args.join(" "));
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.endsWith(`\n\n${usage}`), result.stderr);
+    assert.ok(!result.stderr.includes("Did you mean"), result.stderr);
+  }
 });
 
 test("cli: --stdio with OTEL_EXPORTER_OTLP_ENDPOINT but no optional packages warns and still serves", () => {
@@ -261,6 +398,19 @@ test("cli: --config fills unset keys, the environment wins, unknown keys are rej
   assert.equal(typo.code, 1);
   assert.match(typo.stderr, /unknown key\(s\).*URL_ALLOWLISTS/);
 
+  const twice = cli(["--validate-config", "--config", configFile("MAX_TABS: 7391\nMAX_TABS: 8462\n")], {
+    API_KEY: KEY,
+  });
+  assert.equal(twice.code, 1);
+  assert.match(twice.stderr, /duplicated mapping key "MAX_TABS"/);
+  assert.doesNotMatch(twice.stdout + twice.stderr, /7391|8462/);
+
+  // A missing API_KEY or a bad variable must not replace the parse error.
+  const badEnv = cli(["--validate-config", "--config", configFile("MAX_TABS: 1\nMAX_TABS: 2\n")], { PORT: "nope" });
+  assert.equal(badEnv.code, 1);
+  assert.match(badEnv.stderr, /duplicated mapping key "MAX_TABS"/);
+  assert.doesNotMatch(badEnv.stderr, /fatal config error/);
+
   const missing = cli(["--validate-config", "--config", "/nonexistent/config.yaml"], { API_KEY: KEY });
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /failed to load --config/);
@@ -321,4 +471,61 @@ test("formatYamlError: reasons that insert file text keep only their fixed part"
   ]) {
     assert.equal(formatYamlError({ reason }), `YAML parse error: ${fixed}`);
   }
+});
+
+test("cli: unknown config keys are listed in file order, each with its closest setting", () => {
+  const file = configFile("URL_ALLOWLISTS:\nFOO_BAR: x\nMAX_TASB: 3\nOBSURA_IMAGE: y\nallowEvaluate: true\n");
+  const result = cli(["--validate-config", "--config", file], { API_KEY: KEY });
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(
+    result.stderr,
+    `[mcp-browser] unknown key(s) in --config ${file}: ` +
+      "URL_ALLOWLISTS (did you mean URL_ALLOWLIST?), FOO_BAR, MAX_TASB (did you mean MAX_TABS?), " +
+      "OBSURA_IMAGE (did you mean OBSCURA_IMAGE?), allowEvaluate (did you mean ALLOW_EVALUATE?) " +
+      "(keys are environment variable names, see .env.example)\n"
+  );
+});
+
+test("cli: a misspelled config key is reported ahead of the config error it causes", () => {
+  const value = "typo-secret-value-must-not-be-printed-0000";
+  const cases: [string, Record<string, string>, string][] = [
+    [`API_KYE: ${value}\n`, {}, "API_KYE (did you mean API_KEY?)"],
+    ["URL_ALOWLIST: example.com\nPORT: 70000\n", { API_KEY: KEY }, "URL_ALOWLIST (did you mean URL_ALLOWLIST?)"],
+    // A near miss is only named, never applied as the real setting.
+    ["port: 70000\n", { API_KEY: KEY }, "port (did you mean PORT?)"],
+  ];
+  for (const [contents, env, listed] of cases) {
+    const file = configFile(contents);
+    const result = cli(["--validate-config", "--config", file], env);
+    assert.equal(result.code, 1, contents);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      `[mcp-browser] unknown key(s) in --config ${file}: ${listed} ` +
+        "(keys are environment variable names, see .env.example)\n"
+    );
+    assert.ok(!result.stderr.includes(value), "a config value must never be printed");
+  }
+});
+
+test("cli: odd unknown config keys are reported bare without crashing", () => {
+  for (const key of ["__proto__", "constructor", "123", ""]) {
+    const file = configFile(`"${key}": x\n`);
+    const result = cli(["--validate-config", "--config", file], { API_KEY: KEY });
+    assert.equal(result.code, 1, key);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      `[mcp-browser] unknown key(s) in --config ${file}: ${key} (keys are environment variable names, see .env.example)\n`
+    );
+  }
+});
+
+test("cli: unknown-key check ignores the environment and leaves bad known values to config", () => {
+  const file = configFile("PORT: 70000\n");
+  const result = cli(["--validate-config", "--config", file], { API_KEY: KEY, URL_ALLOWLISTS: "x" });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /PORT must be an integer between 1 and 65535/);
+  assert.doesNotMatch(result.stderr, /unknown key/);
 });

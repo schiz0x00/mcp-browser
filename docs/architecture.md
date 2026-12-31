@@ -469,6 +469,8 @@ still connects, through that fallback.
 - `src/cli.ts` — process entrypoint: argv flags (`--config`,
   `--print-config`, `--validate-config`, `--stdio`, `--version`,
   `--help`), YAML config overlay, transport selection.
+- `src/env-names.ts` — the recognised variable names, importable without
+  parsing the environment.
 - `src/config.ts` — every *application* env var this module reads goes
   into the frozen `config` object, parsed and validated once at startup;
   deployment variables (`DOMAIN`, `ACME_EMAIL`, `MCP_[AB]_PORT`,
