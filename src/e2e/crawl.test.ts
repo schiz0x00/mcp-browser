@@ -245,6 +245,36 @@ test("mcp-browser e2e: crawl", async (t) => {
     assert.equal(again.crawled, 1);
   });
 
+  await t.test("closing the tab during the only page load reports the crawl as aborted", async () => {
+    const beforeTabs = await driver.callJson<TabInfo[]>("list_tabs");
+    const activeBefore = beforeTabs.find((tab) => tab.active)?.tabId;
+    const hangsBefore = harness.fixtureRequestCount("/hang");
+    const crawlPromise = driver
+      .callJson<CrawlResult>("crawl", { url: url("hang"), respectRobots: false, timeBudgetMs: 60000 })
+      .then(() => "completed")
+      .catch((err: unknown) => `rejected: ${err instanceof Error ? err.message : String(err)}`);
+    // The start page is requested but never answered, so its load is in
+    // flight and nothing else is queued.
+    await eventually(
+      async () => harness.fixtureRequestCount("/hang") > hangsBefore,
+      "the crawl start page to be requested"
+    );
+    const tempTab = (await driver.callJson<TabInfo[]>("list_tabs")).find((tab) => tab.tabId !== activeBefore);
+    assert.ok(tempTab, "temp tab identified");
+    await driver.callTool("close_tab", { tabId: tempTab.tabId });
+    const outcome = await Promise.race([
+      crawlPromise,
+      new Promise<string>((resolve) => setTimeout(() => resolve("hung"), 15000)),
+    ]);
+    assert.notEqual(outcome, "hung", "the aborted crawl settled promptly");
+    assert.match(outcome, /Crawl aborted/, outcome);
+    const afterTabs = await driver.callJson<TabInfo[]>("list_tabs");
+    assert.equal(afterTabs.length, beforeTabs.length, "the temp tab slot was returned");
+    assert.equal(afterTabs.find((tab) => tab.active)?.tabId, activeBefore, "the caller's active tab is restored");
+    const again = await crawl({ url: url("crawl"), maxDepth: 0 });
+    assert.equal(again.crawled, 1);
+  });
+
   await t.test("a client cancellation (AbortSignal) settles a crawl and a long wait promptly", async () => {
     // The temp-tab-close test above exercises the page-closed branch; this
     // one exercises the AbortSignal branch a real host cancel produces:
