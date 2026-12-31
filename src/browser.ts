@@ -6145,7 +6145,9 @@ class BrowserSession {
         }
       }
 
-      if (aborted) {
+      // Checked again here: a tab closed while the last queued page was
+      // loading leaves nothing to visit, so the loop's checks never see it.
+      if (aborted || isStopped()) {
         throw new Error("Crawl aborted — the client disconnected or the session closed");
       }
       if (stoppedBy === "maxPages") {
