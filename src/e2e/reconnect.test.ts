@@ -69,7 +69,7 @@ test("mcp-browser e2e: browser backend restart", async (t) => {
   // Poll the server's in-flight count (the harness runs it in-process):
   // the backend must die while the wait is genuinely in flight, however
   // long dispatch takes on a loaded machine.
-  const { transports } = await import("../server");
+  const { transports } = await import("../server.js");
   await eventually(
     async () => ([...transports.values()].some((r) => r.inFlight > 0) ? true : undefined),
     "the wait_for_text POST to be in flight"

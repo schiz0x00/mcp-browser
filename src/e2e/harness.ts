@@ -1127,7 +1127,7 @@ export async function startHarness(opts: HarnessOptions = {}): Promise<Harness> 
     for (const close of [...opened].reverse()) await close().catch(() => {});
   };
   try {
-    const { app, transports, shutdown } = await import("../server");
+    const { app, transports, shutdown } = await import("../server.js");
     const fixture = await startFixture();
     opened.push(fixture.close);
     const mcp = await listenOn(app, 0);
