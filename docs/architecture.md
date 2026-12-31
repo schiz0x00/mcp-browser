@@ -451,7 +451,11 @@ request marks the open connections closed (a later message reopens one), while
 a same-document change such as `pushState` leaves them open. Messages and URLs
 are not redacted. Sockets blocked by the guard or a request rule never open,
 so they are not listed; sockets opened in web workers may be missing, and
-empty messages and ping/pong frames are not reported.
+empty messages and ping/pong frames are not reported. Binary messages the page
+sends may be missing as well: Chromium is not expected to report the content of
+a sent `Blob`, and Playwright drops frames without content. The guard's
+WebSocket route resends binary messages as a `Blob` while the socket's
+`binaryType` is the default `"blob"`.
 
 ## Backend selection via `CDP_URL`
 

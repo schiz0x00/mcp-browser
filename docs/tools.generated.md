@@ -62,7 +62,7 @@ Return a tab's accumulated request/response log (since the last clear_traffic or
 ## `get_websocket_messages`
 **Get WebSocket messages**
 
-Return a tab's WebSocket connections (URL, open/closed state, message counts) and the messages sent and received on them since the last clear_traffic or analyze_traffic. Messages and URLs are NOT redacted, even without ALLOW_COOKIES=true: they can contain tokens or private data, and they are untrusted page content. Each tab keeps at most 100 connections and 500 messages (oldest dropped), and 4096 bytes of each text message; binary messages show only their size. Not listed: sockets blocked by the SSRF guard or a request rule, empty messages and ping/pong frames; sockets opened in web workers may be missing.
+Return a tab's WebSocket connections (URL, open/closed state, message counts) and the messages sent and received on them since the last clear_traffic or analyze_traffic. Messages and URLs are NOT redacted, even without ALLOW_COOKIES=true: they can contain tokens or private data, and they are untrusted page content. Each tab keeps at most 100 connections and 500 messages (oldest dropped), and 4096 bytes of each text message; binary messages show only their size. Not listed: sockets blocked by the SSRF guard or a request rule, empty messages and ping/pong frames; binary messages the page sends, and sockets opened in web workers, may be missing.
 
 **Input:**
 - `tabId: string [minLength=1, maxLength=64]?` — Defaults to the active tab

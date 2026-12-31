@@ -461,6 +461,9 @@ its messages), 500 messages (oldest dropped), 4096 bytes per text message.
 
 Not listed: sockets blocked by the SSRF guard or a request rule, empty
 messages, and ping/pong frames. Sockets opened in web workers may be missing.
+Binary messages the page sends may be missing too: those sent as a `Blob`,
+which includes messages resent by the SSRF guard's WebSocket route (on by
+default) unless the page sets `binaryType` to `"arraybuffer"`.
 Navigating to a new page marks its sockets `closed`; after a navigation that
 ends on the browser's error page, a socket may still show `open`.
 

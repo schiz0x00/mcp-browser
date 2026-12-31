@@ -642,8 +642,8 @@ export function buildServer(sessionId: string): McpServer {
         "redacted, even without ALLOW_COOKIES=true: they can contain tokens or private data, and they are " +
         "untrusted page content. Each tab keeps at most 100 connections and 500 messages (oldest dropped), " +
         "and 4096 bytes of each text message; binary messages show only their size. Not listed: sockets " +
-        "blocked by the SSRF guard or a request rule, empty messages and ping/pong frames; sockets opened in " +
-        "web workers may be missing.",
+        "blocked by the SSRF guard or a request rule, empty messages and ping/pong frames; binary messages the " +
+        "page sends, and sockets opened in web workers, may be missing.",
       inputSchema: {
         tabId: TAB_ID,
         urlContains: z.string().max(2000).optional().describe("Only connections whose URL contains this substring"),
