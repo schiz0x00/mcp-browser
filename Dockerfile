@@ -1,12 +1,12 @@
 # --- build stage --------------------------------------------------------
-# node:22 (>=22.13) is required by the pinned pnpm@11.2.2 (see package.json).
-FROM node:22-slim AS build
+# Node 25+ images ship without corepack, so npm installs the pinned pnpm.
+FROM node:26-slim AS build
 WORKDIR /app
-RUN corepack enable
 
 # Install with the pnpm version pinned in package.json#packageManager,
 # locked exactly to pnpm-lock.yaml — reproducible builds, no fresh resolve.
 COPY package.json pnpm-lock.yaml ./
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 
 # The publish build: runtime sources only — no tests, no e2e harness.
@@ -18,7 +18,7 @@ RUN pnpm run build:publish
 RUN pnpm prune --prod
 
 # --- runtime stage -------------------------------------------------------
-FROM node:22-slim AS runtime
+FROM node:26-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
