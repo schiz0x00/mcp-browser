@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0](https://github.com/schiz0x00/mcp-browser/compare/v1.1.0...v1.2.0) (2027-01-01)
+
+
+### Features
+
+* clearer config and option errors, safer password redaction ([#18](https://github.com/schiz0x00/mcp-browser/issues/18)) ([2367ea6](https://github.com/schiz0x00/mcp-browser/commit/2367ea6efd4ec7369675f03dbec341092a5f7453))
+* show WebSocket connections and messages with get_websocket_messages ([#20](https://github.com/schiz0x00/mcp-browser/issues/20)) ([7637c33](https://github.com/schiz0x00/mcp-browser/commit/7637c33b90883addbcff533de272a56271f87a3b))
+
+
+### Bug Fixes
+
+* keep config file text out of YAML parse errors ([442ebc6](https://github.com/schiz0x00/mcp-browser/commit/442ebc63cad1f690171a3fa19479aedf9d472470))
+* report a crawl as aborted when its tab closes during the last page load ([#19](https://github.com/schiz0x00/mcp-browser/issues/19)) ([24db97f](https://github.com/schiz0x00/mcp-browser/commit/24db97f6a6f0c97912a23e4c91c8f05b214f7c0e))
+
 ## [1.1.0](https://github.com/schiz0x00/mcp-browser/compare/v1.0.0...v1.1.0) (2026-12-11)
 
 
